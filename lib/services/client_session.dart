@@ -50,6 +50,9 @@ abstract class ClientSessionDelegate {
   );
   void onSessionTerminalChannelOpen(String deviceId);
   void onSessionTerminalChannelMessage(String deviceId, Uint8List data);
+
+  /// A preview web view on the phone opened a connection through the tunnel.
+  void onSessionTunnelStream(String deviceId, TunnelStream stream);
 }
 
 class ClientSession {
@@ -62,6 +65,8 @@ class ClientSession {
   RTCDataChannel? _dataChannel;
   ChunkedDataChannel? _chunkedDataChannel;
   RTCDataChannel? _terminalChannel;
+  RTCDataChannel? _tunnelChannel;
+  TunnelMux? _tunnel;
   // Retained so video encoding can be paused/resumed per client at runtime.
   RTCRtpSender? _videoSender;
   RTCPeerConnectionState _connectionState =
@@ -71,10 +76,21 @@ class ClientSession {
   final Queue<String> _messageQueue = Queue<String>();
   bool _isDraining = false;
 
+  /// ICE servers the phone sent in `connect`, already validated. Used after
+  /// the host's own, so a TURN server set in the environment wins.
+  final List<Map<String, dynamic>> clientIceServers;
+
+  /// Whether the phone announced the preview tunnel in `connect`. Released
+  /// clients route unknown channels to GUI input, so the channel is created
+  /// only for clients that ask for it.
+  final bool tunnelEnabled;
+
   ClientSession({
     required this.deviceId,
     required this.generation,
     required this.delegate,
+    this.clientIceServers = const [],
+    this.tunnelEnabled = false,
   }) : connectedAt = DateTime.now();
 
   RTCPeerConnectionState get connectionState => _connectionState;
@@ -84,10 +100,14 @@ class ClientSession {
   bool get hasDataChannel =>
       _dataChannel?.state == RTCDataChannelState.RTCDataChannelOpen;
 
-  // ICE server configuration
-  static List<Map<String, dynamic>> get iceServers => _iceServers;
+  /// This session's ICE servers: the host's own, then the phone's new ones.
+  /// Sent back in the offer, so both peers use the same list.
+  List<Map<String, dynamic>> get iceServers =>
+      mergeIceServers(hostIceServers, clientIceServers);
 
-  static List<Map<String, dynamic>> get _iceServers {
+  /// The host's own ICE servers: STUN, plus a TURN server from the
+  /// environment when one is configured.
+  static List<Map<String, dynamic>> get hostIceServers {
     final servers = <Map<String, dynamic>>[
       {'urls': 'stun:stun.l.google.com:19302'},
     ];
@@ -118,8 +138,8 @@ class ClientSession {
     return servers;
   }
 
-  static Map<String, dynamic> get _configuration => {
-    'iceServers': _iceServers,
+  Map<String, dynamic> get _configuration => {
+    'iceServers': iceServers,
     'sdpSemantics': 'unified-plan',
   };
 
@@ -135,14 +155,11 @@ class ClientSession {
     MediaStreamTrack? audioTrack,
   }) async {
     try {
-      // Log ICE server configuration
-      final servers = _iceServers;
-      final serverUrls = servers.map((s) => s['urls']).toList();
-      final hasTurn = servers.any(
-        (s) => s['urls'].toString().contains('turn:'),
-      );
+      // Log ICE server configuration (URLs only; never the credentials)
+      final serverUrls = iceServers.map((s) => s['urls']).toList();
       hlog(
-        '[$deviceId] ICE servers: $serverUrls (TURN: $hasTurn)',
+        '[$deviceId] ICE servers: $serverUrls'
+        '${clientIceServers.isEmpty ? '' : ' (${clientIceServers.length} from client)'}',
         source: 'Session',
       );
 
@@ -171,6 +188,9 @@ class ClientSession {
       _peerConnection!.onConnectionState = (state) {
         hlog('[$deviceId] Connection state: $state', source: 'Session');
         _connectionState = state;
+        if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+          unawaited(_logIcePath());
+        }
         delegate.onSessionStateChanged(deviceId, generation, state);
       };
 
@@ -296,6 +316,33 @@ class ClientSession {
     };
 
     _terminalChannel!.onMessage = handleTerminalDataChannelMessage;
+
+    if (tunnelEnabled) await _initializeTunnel();
+  }
+
+  /// Preview tunnel: binary frames carrying multiplexed byte streams.
+  Future<void> _initializeTunnel() async {
+    final channel = await _peerConnection!.createDataChannel(
+      kTunnelChannelLabel,
+      RTCDataChannelInit()..ordered = true,
+    );
+    _tunnelChannel = channel;
+    final mux = TunnelMux(
+      send: (frame) {
+        if (channel.state == RTCDataChannelState.RTCDataChannelOpen) {
+          channel.send(RTCDataChannelMessage.fromBinary(frame));
+        }
+      },
+      onStream: (stream) => delegate.onSessionTunnelStream(deviceId, stream),
+    );
+    _tunnel = mux;
+    channel.onMessage = (message) {
+      if (message.isBinary) mux.handleMessage(message.binary);
+    };
+    channel.onDataChannelState = (state) {
+      hlog('[$deviceId] Tunnel channel: $state', source: 'Session');
+      if (state == RTCDataChannelState.RTCDataChannelClosed) mux.close();
+    };
   }
 
   /// Route terminal bytes and input sent here by pre-terminal clients.
@@ -378,6 +425,21 @@ class ClientSession {
       delegate.onSessionOffer(deviceId, offer);
     } catch (e) {
       hlog('[$deviceId] Failed to create offer: $e', source: 'Session');
+    }
+  }
+
+  /// Logs whether the connection is direct or through a TURN relay.
+  Future<void> _logIcePath() async {
+    final pc = _peerConnection;
+    if (pc == null) return;
+    try {
+      final reports = await pc.getStats();
+      final path = describeIcePath(
+        reports.map((r) => (id: r.id, type: r.type, values: r.values)),
+      );
+      hlog('[$deviceId] Path: ${path.description}', source: 'Session');
+    } catch (e) {
+      hlog('[$deviceId] Path: unavailable ($e)', source: 'Session');
     }
   }
 
@@ -539,6 +601,11 @@ class ClientSession {
 
     await _terminalChannel?.close();
     _terminalChannel = null;
+
+    _tunnel?.close();
+    _tunnel = null;
+    await _tunnelChannel?.close();
+    _tunnelChannel = null;
 
     _videoSender = null;
 

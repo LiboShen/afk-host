@@ -12,7 +12,8 @@
 //
 //  Capture lifecycle recovery replaces only SCStream, preserving the WebRTC
 //  source/track across display sleep, refresh, and shared video pause requests.
-//  Paused video releases SCK capture, except a minimal audio-only stream when
+//  No connected peers means dormant tracks and no SCK stream. With a peer,
+//  paused video releases SCK capture, except a minimal audio-only stream when
 //  system audio is requested. Display sleep fences video but keeps healthy audio;
 //  transient SCK failures use bounded backoff, never waking a sleeping system.
 //  This patch doesn't require forking flutter_webrtc.
@@ -38,7 +39,7 @@ API_AVAILABLE(macos(12.3))
 - (void)startCaptureWithFPS:(NSInteger)fps captureAudio:(BOOL)captureAudio;
 - (void)stopCaptureWithCompletionHandler:(nullable void (^)(void))completionHandler;
 - (BOOL)requestRefresh;
-- (void)applyVideoPause;
+- (void)applyCaptureDemand;
 - (void)applyAudioIntent;
 @end
 
@@ -51,8 +52,10 @@ static NSHashTable *SCKLiveCapturers(void) {
     return capturers;
 }
 // Protected by the registry lock, including registration at asynchronous start.
-// Persist intent even when there are no capturers yet; default remains unpaused.
-static BOOL SCKVideoPaused = NO;
+// Negotiating tracks must not start SCK, even when system audio is enabled.
+static BOOL SCKHasConnectedClient = NO;
+static BOOL SCKVideoPaused = YES;
+static _Atomic(uint32_t) SCKDisplayID;
 // Constraints remain the fallback only until the first explicit audio intent.
 static BOOL SCKAudioConfigured = NO;
 static BOOL SCKAudioEnabled = NO;
@@ -85,6 +88,7 @@ API_AVAILABLE(macos(12.3))
     BOOL _captureRequested; // Desired state: errors/sleep do not clear this.
     BOOL _isCapturing;      // Active state of the current stream only.
     BOOL _captureAudio;
+    BOOL _hasConnectedClient;
     BOOL _videoPaused;
     NSInteger _fps;
     BOOL _displayAsleep;
@@ -197,7 +201,14 @@ API_AVAILABLE(macos(12.3))
 
 - (void)stopRetiredStream:(SCStream *)stream completion:(nullable void (^)(void))handler {
     [_retiringStreams addObject:stream];
+    int64_t startedNs = SCKMonotonicTimeNs();
     [stream stopCaptureWithCompletionHandler:^(NSError *error) {
+        double elapsedMs = (SCKMonotonicTimeNs() - startedNs) / (double)NSEC_PER_MSEC;
+        if (error) {
+            NSLog(@"[SCKCursorHiddenCapturer] stopCapture failed after %.1f ms: %@", elapsedMs, error);
+        } else {
+            NSLog(@"[SCKCursorHiddenCapturer] stopCapture completed in %.1f ms", elapsedMs);
+        }
         dispatch_async(self->_videoQueue, ^{
             [self->_retiringStreams removeObject:stream];
             [self completeStopIfReady];
@@ -230,7 +241,7 @@ API_AVAILABLE(macos(12.3))
 
 - (BOOL)canRunStream {
     // Audio-only capture can survive screen sleep, but not system sleep.
-    return _captureRequested && !_requiresExplicitResume &&
+    return _captureRequested && _hasConnectedClient && !_requiresExplicitResume &&
            (!_videoPaused || _captureAudio) && !_systemAsleep &&
            (!_displayAsleep || _captureAudio);
 }
@@ -302,7 +313,7 @@ API_AVAILABLE(macos(12.3))
 }
 
 - (void)scheduleRecoveryAfterDelayNs:(int64_t)delayNs {
-    if (!_captureRequested || (_videoPaused && !_captureAudio)) return;
+    if (!_captureRequested || !_hasConnectedClient || (_videoPaused && !_captureAudio)) return;
     _recoveryPending = YES;
     _recoveryReady = NO;
     if (![self canRunStream]) return; // Queue intent only; never wake/retry while asleep.
@@ -355,13 +366,20 @@ API_AVAILABLE(macos(12.3))
     }
 }
 
-- (void)applyVideoPause {
+- (void)applyCaptureDemand {
     void (^apply)(void) = ^{
         NSHashTable *registry = SCKLiveCapturers();
-        BOOL paused;
-        @synchronized (registry) { paused = SCKVideoPaused; }
-        if (!self->_captureRequested || self->_videoPaused == paused) return;
+        BOOL connected, paused;
+        @synchronized (registry) {
+            connected = SCKHasConnectedClient;
+            paused = SCKVideoPaused;
+        }
+        if (!self->_captureRequested ||
+            (self->_hasConnectedClient == connected && self->_videoPaused == paused)) return;
+        BOOL firstViewer = !self->_hasConnectedClient && connected && !paused;
+        self->_hasConnectedClient = connected;
         self->_videoPaused = paused;
+        if (firstViewer) [self wakeDisplayForInitialCapture];
         self->_retryAttempts = 0;
         self->_requiresExplicitResume = NO;
         // Invalidate pending starts/replay before changing stream mode. Reuse
@@ -512,6 +530,7 @@ API_AVAILABLE(macos(12.3))
         NSHashTable *registry = SCKLiveCapturers();
         @synchronized (registry) {
             self->_captureAudio = SCKDesiredAudio(captureAudio);
+            self->_hasConnectedClient = SCKHasConnectedClient;
             self->_videoPaused = SCKVideoPaused;
             [registry addObject:self];
         }
@@ -546,6 +565,8 @@ API_AVAILABLE(macos(12.3))
             }
             BOOL videoOutput = [self wantsVideoOutput];
             SCDisplay *display = content.displays.firstObject;
+            // Window bounds must match the actual capture, not a thumbnail source.
+            SCKDisplayID = display.displayID;
             SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
             // SCK requires a display filter even for audio-only capture. Omit
             // screen output and minimize the compositor's unused video work.
@@ -722,22 +743,28 @@ BOOL RefreshScreenCapture(void) {
     return NO;
 }
 
+uint32_t ScreenCaptureDisplayID(void) {
+    return SCKDisplayID;
+}
+
 BOOL IsScreenCaptureVideoPaused(void) {
     NSHashTable *registry = SCKLiveCapturers();
     @synchronized (registry) { return SCKVideoPaused; }
 }
 
-BOOL SetScreenCaptureVideoPaused(BOOL paused) {
+BOOL SetScreenCaptureDemand(BOOL connected, BOOL videoPaused) {
     if (@available(macOS 12.3, *)) {
         NSHashTable *registry = SCKLiveCapturers();
         NSArray *snapshot;
         @synchronized (registry) {
-            SCKVideoPaused = paused;
+            SCKHasConnectedClient = connected;
+            SCKVideoPaused = !connected || videoPaused;
             snapshot = registry.allObjects;
         }
         // Do not hold the registry lock while synchronizing with video queues.
         // Each capturer reads latest intent, avoiding reordered concurrent sets.
-        for (SCKCursorHiddenCapturer *capturer in snapshot) [capturer applyVideoPause];
+        for (SCKCursorHiddenCapturer *capturer in snapshot) [capturer applyCaptureDemand];
+        if (!connected) SCKDisplayID = 0;
         return YES; // Accepted even before getDisplayMedia has queued its start.
     }
     return NO;
@@ -768,9 +795,8 @@ static void getDisplayMediaWithCursorHidden(id self, NSDictionary *constraints, 
     if (@available(macOS 12.3, *)) {
         RTCPeerConnectionFactory *factory = [self valueForKey:@"peerConnectionFactory"];
         if (!factory) {
-            // Fall back to original if factory not available
-            ((void (*)(id, SEL, NSDictionary*, void(^)(id)))_originalGetDisplayMedia)(
-                self, sel_registerName("getDisplayMedia:result:"), constraints, result);
+            // The plugin fallback would start capturing during negotiation.
+            result(@{@"error": @"WebRTC factory unavailable"});
             return;
         }
         

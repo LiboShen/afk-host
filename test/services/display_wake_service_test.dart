@@ -30,23 +30,22 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  group('video capture pause', () {
-    test('passes pause and resume as boolean maps', () async {
+  group('capture demand', () {
+    test('distinguishes idle from connected audio-only and video', () async {
+      for (final demand in CaptureDemand.values) {
+        expect(
+          await DisplayWakeService.shared.setCaptureDemand(demand),
+          isTrue,
+        );
+      }
       expect(
-        await DisplayWakeService.shared.setVideoCapturePaused(true),
-        isTrue,
+        calls.map((call) => call.method),
+        everyElement('setCaptureDemand'),
       );
-      expect(
-        await DisplayWakeService.shared.setVideoCapturePaused(false),
-        isTrue,
-      );
-      expect(calls.map((call) => call.method), [
-        'setVideoCapturePaused',
-        'setVideoCapturePaused',
-      ]);
       expect(calls.map((call) => call.arguments), [
-        {'paused': true},
-        {'paused': false},
+        'idle',
+        'audioOnly',
+        'video',
       ]);
     });
 
@@ -54,7 +53,7 @@ void main() {
       test('returns false for native result $result', () async {
         respond = (_) async => result;
         expect(
-          await DisplayWakeService.shared.setVideoCapturePaused(true),
+          await DisplayWakeService.shared.setCaptureDemand(CaptureDemand.idle),
           isFalse,
         );
       });
@@ -63,12 +62,12 @@ void main() {
     test('returns false for a failing or missing platform method', () async {
       respond = (_) async => throw PlatformException(code: 'capture_failed');
       expect(
-        await DisplayWakeService.shared.setVideoCapturePaused(true),
+        await DisplayWakeService.shared.setCaptureDemand(CaptureDemand.idle),
         isFalse,
       );
       messenger.setMockMethodCallHandler(channel, null);
       expect(
-        await DisplayWakeService.shared.setVideoCapturePaused(false),
+        await DisplayWakeService.shared.setCaptureDemand(CaptureDemand.video),
         isFalse,
       );
     });
@@ -79,11 +78,11 @@ void main() {
       test('keeps sender-only behavior on $platform', () async {
         debugDefaultTargetPlatformOverride = platform;
         expect(
-          await DisplayWakeService.shared.setVideoCapturePaused(true),
+          await DisplayWakeService.shared.setCaptureDemand(CaptureDemand.idle),
           isTrue,
         );
         expect(
-          await DisplayWakeService.shared.setVideoCapturePaused(false),
+          await DisplayWakeService.shared.setCaptureDemand(CaptureDemand.video),
           isTrue,
         );
         expect(calls, isEmpty);

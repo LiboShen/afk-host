@@ -74,6 +74,7 @@
 - (void)testSync:(void (^)(void))block { dispatch_sync(_videoQueue, block); }
 - (NSUInteger)testInstallStream:(FakeStream *)stream {
     [self invalidateCapture];
+    _hasConnectedClient = YES;
     _captureRequested = YES;
     _isCapturing = YES;
     _streamHasVideo = [self wantsVideoOutput];
@@ -603,7 +604,7 @@ static void TestSharedVideoPause(void) {
                dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC)) == 0);
     Send(capturer, old, initial, SCFrameStatusComplete, CMTimeMake(1001, 10));
     [capturer testSync:^{ assert([capturer testHasFreshRetry]); }];
-    assert(SetScreenCaptureVideoPaused(YES) && IsScreenCaptureVideoPaused());
+    assert(SetScreenCaptureDemand(YES, YES) && IsScreenCaptureVideoPaused());
     AssertPaused(capturer, NO);
     AssertPaused(other, NO); // Shared intent reaches every live capturer.
     assert(old.stops == 1 && otherOld.stops == 1);
@@ -613,7 +614,7 @@ static void TestSharedVideoPause(void) {
     [capturer testSync:^{ delivered = sink.timestamps.count; }];
     NSUInteger rendered;
     @synchronized (renderer) { rendered = renderer.timestamps.count; }
-    assert(SetScreenCaptureVideoPaused(YES)); // Idempotent, no extra stop/recovery.
+    assert(SetScreenCaptureDemand(YES, YES)); // Idempotent, no extra stop/recovery.
     assert(RefreshScreenCapture()); // Paused capturers remain in the live registry.
     NotifyDisplay(capturer, NSWorkspaceScreensDidSleepNotification);
     NotifyDisplay(capturer, NSWorkspaceWillSleepNotification);
@@ -630,7 +631,7 @@ static void TestSharedVideoPause(void) {
     @synchronized (renderer) { assert(renderer.timestamps.count == rendered); }
     assert(capturer.wakes == 1 && other.wakes == 1);
 
-    assert(SetScreenCaptureVideoPaused(NO) && !IsScreenCaptureVideoPaused());
+    assert(SetScreenCaptureDemand(YES, NO) && !IsScreenCaptureVideoPaused());
     [capturer testSync:^{ [capturer testFireRecovery]; assert(capturer.starts == 2); }];
     [other testSync:^{ [other testFireRecovery]; assert(other.starts == 2); }];
     FakeStream *replacement = capturer.latestStream;
@@ -659,11 +660,11 @@ static void TestPauseDuringInitialDelay(void) {
     RecoveryCapturer *capturer = [[RecoveryCapturer alloc] initWithDelegate:sink];
     [capturer startCaptureWithFPS:30 captureAudio:NO];
     [capturer testSync:^{ assert(capturer.starts == 0 && [capturer testHasTimers]); }];
-    assert(SetScreenCaptureVideoPaused(YES));
+    assert(SetScreenCaptureDemand(YES, YES));
     [NSThread sleepForTimeInterval:0.4];
     AssertPaused(capturer, NO);
     [capturer testSync:^{ assert(capturer.starts == 0); }];
-    assert(SetScreenCaptureVideoPaused(NO));
+    assert(SetScreenCaptureDemand(YES, NO));
     [capturer testSync:^{ [capturer testFireRecovery]; assert(capturer.starts == 1); }];
     StopTestCapture(capturer);
 }
@@ -678,7 +679,7 @@ static void TestPauseInFlightStart(void) {
         [capturer testSync:^{ [capturer testFireRecovery]; generation = [capturer testGeneration]; }];
         FakeStream *pending = capturer.latestStream;
         pending.deferStop = YES;
-        assert(SetScreenCaptureVideoPaused(YES));
+        assert(SetScreenCaptureDemand(YES, YES));
         AssertPaused(capturer, audio.boolValue);
         [capturer testSync:^{
             [capturer testFireRecovery];
@@ -698,7 +699,7 @@ static void TestPauseInFlightStart(void) {
             assert(!audio.boolValue || (capturer.observedPaused && [capturer testIsCapturing]));
         }];
         AssertPaused(capturer, audio.boolValue);
-        assert(SetScreenCaptureVideoPaused(NO));
+        assert(SetScreenCaptureDemand(YES, NO));
         [capturer testSync:^{}]; // Drain an audio-only stream's stop completion.
         [capturer testSync:^{
             [capturer testFireRecovery];
@@ -719,24 +720,24 @@ static void TestPauseInFlightStop(void) {
     [capturer testSync:^{ [capturer testFireRecovery]; }];
     FakeStream *retiring = capturer.latestStream;
     retiring.deferStop = YES;
-    assert(SetScreenCaptureVideoPaused(YES));
+    assert(SetScreenCaptureDemand(YES, YES));
     assert(retiring.stops == 1);
-    assert(SetScreenCaptureVideoPaused(NO));
+    assert(SetScreenCaptureDemand(YES, NO));
     [capturer testSync:^{ [capturer testFireRecovery]; assert(capturer.starts == 1); }];
-    assert(SetScreenCaptureVideoPaused(YES)); // Latest intent wins before stop returns.
+    assert(SetScreenCaptureDemand(YES, YES)); // Latest intent wins before stop returns.
     [retiring completeStop];
     assert(RefreshScreenCapture());
     NotifyDisplay(capturer, NSWorkspaceDidWakeNotification);
     AssertPaused(capturer, NO);
     [capturer testSync:^{ assert(capturer.starts == 1 && retiring.stops == 1); }];
-    assert(SetScreenCaptureVideoPaused(NO));
+    assert(SetScreenCaptureDemand(YES, NO));
     [capturer testSync:^{ [capturer testFireRecovery]; assert(capturer.starts == 2); }];
     StopTestCapture(capturer);
 }
 
 static void TestPausedStartupAndAudio(void) {
     assert(!RefreshScreenCapture());
-    assert(SetScreenCaptureVideoPaused(YES) && IsScreenCaptureVideoPaused());
+    assert(SetScreenCaptureDemand(YES, YES) && IsScreenCaptureVideoPaused());
     CaptureSink *videoSink = [CaptureSink new];
     CaptureSink *audioSink = [CaptureSink new];
     RecoveryCapturer *video = [[RecoveryCapturer alloc] initWithDelegate:videoSink];
@@ -794,7 +795,7 @@ static void TestPausedStartupAndAudio(void) {
     AssertPaused(video, NO);
     AssertPaused(audio, YES);
     [audio testSync:^{ assert(audioSink.timestamps.count == 0 && ![audio testHasTimers]); }];
-    assert(SetScreenCaptureVideoPaused(NO));
+    assert(SetScreenCaptureDemand(YES, NO));
     [audio testSync:^{
         [audio testFireRecovery];
         assert(audio.starts == 4 && ![audio testHasTimers] && ![audio testHasVideoOutput]);
@@ -818,6 +819,7 @@ static void ResetSharedIntent(void) {
     NSHashTable *registry = SCKLiveCapturers();
     @synchronized (registry) {
         assert(registry.allObjects.count == 0);
+        SCKHasConnectedClient = YES;
         SCKVideoPaused = NO;
         SCKAudioConfigured = NO;
         SCKAudioEnabled = NO;
@@ -830,10 +832,47 @@ static void RunIsolatedTest(void (*test)(void)) {
     ResetSharedIntent();
 }
 
+// Exercise the cold process default before the connected fixtures reset intent.
+static void TestPendingConnection(void) {
+    assert(IsScreenCaptureVideoPaused());
+    RecoveryCapturer *capturer = [[RecoveryCapturer alloc] initWithDelegate:[CaptureSink new]];
+    [capturer startCaptureWithFPS:30 captureAudio:YES];
+    AssertPaused(capturer, NO);
+    assert(SetScreenCaptureAudioEnabled(NO));
+    assert(SetScreenCaptureAudioEnabled(YES));
+    assert(RefreshScreenCapture());
+    NotifyDisplay(capturer, NSWorkspaceScreensDidWakeNotification);
+    [capturer testSync:^{
+        [capturer testFireRecovery];
+        assert(capturer.starts == 0 && capturer.wakes == 0 && ![capturer testHasTimers]);
+    }];
+
+    assert(SetScreenCaptureDemand(YES, YES));
+    [capturer testSync:^{
+        [capturer testFireRecovery];
+        assert(capturer.starts == 1 && capturer.wakes == 0);
+        assert([capturer testHasAudioStream] && ![capturer testHasVideoOutput]);
+    }];
+    // A replacement peer can reuse tracks, not the departing peer's audio.
+    assert(SetScreenCaptureDemand(NO, YES));
+    AssertPaused(capturer, NO);
+    assert(capturer.latestStream.stops == 1);
+    assert(SetScreenCaptureDemand(YES, NO));
+    [capturer testSync:^{
+        [capturer testFireRecovery];
+        assert(capturer.starts == 2 && capturer.wakes == 1);
+        assert([capturer testHasAudioStream] && [capturer testHasVideoOutput]);
+    }];
+    assert(SetScreenCaptureDemand(NO, YES));
+    AssertPaused(capturer, NO);
+    StopTestCapture(capturer);
+    ResetSharedIntent();
+}
+
 static void TestAudioIntentBeforeStartup(void) {
     for (NSNumber *enabled in @[@NO, @YES]) {
         ResetSharedIntent();
-        assert(SetScreenCaptureVideoPaused(YES));
+        assert(SetScreenCaptureDemand(YES, YES));
         CaptureSink *sink = [CaptureSink new];
         RecoveryCapturer *capturer = [[RecoveryCapturer alloc] initWithDelegate:sink];
         // Queue startup, then set intent before registration can execute. The
@@ -937,7 +976,7 @@ static void TestLiveAudioIntent(void) {
 static void TestAudioDisableInFlight(void) {
     for (NSNumber *paused in @[@NO, @YES]) {
         ResetSharedIntent();
-        assert(SetScreenCaptureVideoPaused(paused.boolValue));
+        assert(SetScreenCaptureDemand(YES, paused.boolValue));
         assert(SetScreenCaptureAudioEnabled(YES));
         RecoveryCapturer *capturer = [[RecoveryCapturer alloc] initWithDelegate:[CaptureSink new]];
         capturer.deferStart = YES;
@@ -1017,7 +1056,7 @@ static void TestDormantAudioTrack(void) {
     for (NSArray<NSNumber *> *choice in @[@[@NO, @NO, @NO], @[@YES, @NO, @YES],
                                          @[@YES, @YES, @NO], @[@NO, @YES, @YES]]) {
         ResetSharedIntent();
-        assert(SetScreenCaptureVideoPaused(YES));
+        assert(SetScreenCaptureDemand(NO, YES));
         if (choice[1].boolValue) assert(SetScreenCaptureAudioEnabled(choice[2].boolValue));
         DisplayMediaFixture *plugin = [DisplayMediaFixture new];
         plugin.peerConnectionFactory = [RTCPeerConnectionFactory new];
@@ -1035,8 +1074,11 @@ static void TestDormantAudioTrack(void) {
         NSString *trackID = track.trackId;
         assert(track.isEnabled == choice[2].boolValue);
         assert([response[@"audioTracks"][0][@"enabled"] boolValue] == choice[2].boolValue);
+        AssertPaused(capturer, NO); // Both tracks exist before either output may start.
+        assert(SetScreenCaptureDemand(YES, YES));
         __block FakeStream *initialStream;
         [capturer testSync:^{ [capturer testFireRecovery]; initialStream = [capturer testCurrentStream]; }];
+        assert((initialStream != nil) == choice[2].boolValue);
         assert(SetScreenCaptureAudioEnabled(NO));
         assert(!initialStream || initialStream.stops == 1);
         track.isEnabled = NO; // Dart's side of the two-part toggle.
@@ -1065,7 +1107,7 @@ static void TestDormantAudioTrack(void) {
         // Exercise both actual getDisplayMedia track identities across errors,
         // including audio delivered by replacement streams into the same ADM.
         for (NSNumber *paused in @[@YES, @NO]) {
-            assert(SetScreenCaptureVideoPaused(paused.boolValue));
+            assert(SetScreenCaptureDemand(YES, paused.boolValue));
             [capturer testSync:^{}];
             [capturer testSync:^{ [capturer testFireRecovery]; audioOnly = [capturer testCurrentStream]; }];
             NSInteger code = SCStreamErrorInternalError;
@@ -1088,7 +1130,7 @@ static void TestDormantAudioTrack(void) {
             assert(stream.audioTracks.firstObject == track && track.source == source);
             assert(stream.audioTracks.count == 1 && stream.videoTracks.count == 1);
         }
-        assert(SetScreenCaptureVideoPaused(YES));
+        assert(SetScreenCaptureDemand(YES, YES));
         [capturer testSync:^{}];
         [capturer testSync:^{ [capturer testFireRecovery]; audioOnly = [capturer testCurrentStream]; }];
         method_setImplementation(audioMethod, originalAudio);
@@ -1124,7 +1166,7 @@ static void StopWithError(RecoveryCapturer *capturer, NSError *error) {
 static void TestAutomaticSystemStopRecovery(void) {
     for (NSNumber *paused in @[@NO, @YES]) {
         ResetSharedIntent();
-        assert(SetScreenCaptureVideoPaused(paused.boolValue));
+        assert(SetScreenCaptureDemand(YES, paused.boolValue));
         CaptureSink *sink = [CaptureSink new];
         RecoveryCapturer *capturer = [[RecoveryCapturer alloc] initWithDelegate:sink];
         [capturer startCaptureWithFPS:24 captureAudio:YES];
@@ -1313,7 +1355,7 @@ static void TestRetryAllowlistAndCancellation(void) {
     NotifyDisplay(capturer, NSWorkspaceDidWakeNotification);
     [capturer testSync:^{ [capturer testFireRecovery]; assert([capturer testIsCapturing] && [capturer testRetryAttempts] == 0); }];
     StopWithError(capturer, SystemStopError());
-    assert(SetScreenCaptureVideoPaused(YES));
+    assert(SetScreenCaptureDemand(YES, YES));
     assert(SetScreenCaptureAudioEnabled(NO));
     [capturer testSync:^{
         assert(![capturer testHasTimers] && ![capturer testRecoveryPending]);
@@ -1342,7 +1384,7 @@ static void TestProductionLookupRetries(void) {
         @selector(getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:));
     IMP original = method_setImplementation(lookup, (IMP)FailShareableLookup);
     // Global video pause prevents even the initial user-activity assertion.
-    assert(SetScreenCaptureVideoPaused(YES));
+    assert(SetScreenCaptureDemand(YES, YES));
     SCKCursorHiddenCapturer *capturer = [[SCKCursorHiddenCapturer alloc] initWithDelegate:[CaptureSink new]];
     [capturer startCaptureWithFPS:24 captureAudio:YES];
     NSUInteger before = failedLookupCalls;
@@ -1494,6 +1536,7 @@ static void TestActiveAVDisplaySleep(void) {
 int main(void) {
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {} else { return 77; }
+        TestPendingConnection();
         CaptureSink *sink = [CaptureSink new];
         SCKCursorHiddenCapturer *capturer = [[SCKCursorHiddenCapturer alloc] initWithDelegate:sink];
         FakeStream *stream = [FakeStream new];

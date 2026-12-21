@@ -21,10 +21,12 @@ func _AXUIElementGetWindow(_ element: AXUIElement, _ windowId: UnsafeMutablePoin
 class WindowManager: NSObject, FlutterPlugin {
     // MARK: - Multi-Display Support
 
-    /// The CGDirectDisplayID of the display currently being streamed.
-    /// Set via the setStreamingDisplayId method channel from Dart.
-    /// Defaults to main display if not set.
-    private var streamingDisplayID: CGDirectDisplayID = CGMainDisplayID()
+    /// SCK selects the display after connection, without enumerating thumbnails.
+    private var configuredDisplayID: CGDirectDisplayID?
+    private var streamingDisplayID: CGDirectDisplayID {
+        let captured = ScreenCaptureDisplayID()
+        return captured != 0 ? captured : (configuredDisplayID ?? CGMainDisplayID())
+    }
 
     // MARK: - Plugin Registration
 
@@ -93,7 +95,7 @@ class WindowManager: NSObject, FlutterPlugin {
                 result(FlutterError(code: "INVALID_ARGS", message: "setStreamingDisplayId requires displayId", details: nil))
                 return
             }
-            streamingDisplayID = CGDirectDisplayID(displayId)
+            configuredDisplayID = CGDirectDisplayID(displayId)
             NSLog("[WindowManager] Streaming display set to: \(streamingDisplayID)")
             result(nil)
 

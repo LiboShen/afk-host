@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:afk_host/services/client_session.dart';
 import 'package:afk_host/services/crypto_service.dart';
 import 'package:afk_host/services/device_storage.dart';
+import 'package:afk_host/services/display_wake_service.dart';
 import 'package:afk_host/services/network_monitor_service.dart';
 import 'package:afk_host/services/remote_session_manager.dart';
 import 'package:afk_host/services/screen_capture_service.dart';
@@ -31,8 +32,8 @@ void main() {
   late int wakeCount;
   late Future<bool> Function() wakeDisplay;
   late int refreshCount;
-  late List<bool> capturePauses;
-  late Future<bool> Function(bool) setVideoCapturePaused;
+  late List<CaptureDemand> demands;
+  late Future<bool> Function(CaptureDemand) setCaptureDemand;
   late ValueNotifier<bool> preventAutoLockEnabled;
   late List<bool> autoLockRequests;
   late Future<bool> Function(bool) setPreventAutoLock;
@@ -54,9 +55,9 @@ void main() {
         wakeCount++;
         return wakeDisplay();
       },
-      setVideoCapturePaused: (paused) {
-        capturePauses.add(paused);
-        return setVideoCapturePaused(paused);
+      setCaptureDemand: (demand) {
+        demands.add(demand);
+        return setCaptureDemand(demand);
       },
       refreshVideoCapture: () async {
         refreshCount++;
@@ -67,11 +68,15 @@ void main() {
             required String deviceId,
             required int generation,
             required ClientSessionDelegate delegate,
+            List<Map<String, dynamic>> clientIceServers = const [],
+            bool tunnelEnabled = false,
           }) {
             final session = _RecordingClientSession(
               deviceId: deviceId,
               generation: generation,
               delegate: delegate,
+              clientIceServers: clientIceServers,
+              tunnelEnabled: tunnelEnabled,
             );
             sessions[deviceId] = session;
             return session;
@@ -120,8 +125,8 @@ void main() {
     wakeCount = 0;
     wakeDisplay = () async => true;
     refreshCount = 0;
-    capturePauses = [];
-    setVideoCapturePaused = (_) async => true;
+    demands = [];
+    setCaptureDemand = (_) async => true;
     preventAutoLockEnabled = ValueNotifier(false);
     autoLockRequests = [];
     setPreventAutoLock = (_) async => true;
@@ -147,6 +152,75 @@ void main() {
     await manager.onConnectRequest(deviceId, {});
     return sessions[deviceId]!;
   }
+
+  Future<_RecordingClientSession> connectedClient(String deviceId) async {
+    final session = await connectClient(deviceId);
+    session.setConnectionState(
+      RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+    );
+    await pumpEventQueue();
+    return session;
+  }
+
+  group('ICE servers from the client', () {
+    Map<String, dynamic> turn(String url) => {
+      'urls': url,
+      'username': 'phone-user',
+      'credential': 'phone-pass',
+    };
+
+    Future<void> connectWith(Object? iceServers) async {
+      captureCompleter.complete(
+        SharedScreenCapture(
+          mediaStream: _FakeMediaStream(),
+          videoTrack: _FakeMediaStreamTrack(),
+        ),
+      );
+      await manager.onConnectRequest('device-a', {'iceServers': ?iceServers});
+      await pumpEventQueue();
+    }
+
+    test('a connect without them keeps the host servers only', () async {
+      await connectWith(null);
+      expect(sessions['device-a']!.clientIceServers, isEmpty);
+      expect(signalingService.offers.single.iceServers, [
+        {'urls': 'stun:stun.l.google.com:19302'},
+      ]);
+    });
+
+    test('valid TURN servers reach the session and the offer', () async {
+      await connectWith([
+        turn('turn:turn.cloudflare.com:3478?transport=udp'),
+        turn('turns:turn.cloudflare.com:443?transport=tcp'),
+      ]);
+      final session = sessions['device-a']!;
+      expect(session.clientIceServers, hasLength(2));
+      final offered = signalingService.offers.single;
+      expect(offered.to, 'device-a');
+      expect(offered.iceServers, [
+        {'urls': 'stun:stun.l.google.com:19302'},
+        turn('turn:turn.cloudflare.com:3478?transport=udp'),
+        turn('turns:turn.cloudflare.com:443?transport=tcp'),
+      ]);
+      expect(offered.iceServers, session.iceServers);
+    });
+
+    test('invalid entries are dropped before WebRTC sees them', () async {
+      await connectWith([
+        {'urls': 'http://evil.example'},
+        {'urls': 'turn:no-auth:3478'},
+        turn('turn:ok:3478'),
+        'garbage',
+      ]);
+      expect(sessions['device-a']!.clientIceServers, [turn('turn:ok:3478')]);
+    });
+
+    test('a malformed field is ignored, not fatal', () async {
+      await connectWith('turn:not-a-list');
+      expect(sessions['device-a']!.clientIceServers, isEmpty);
+      expect(signalingService.offers, hasLength(1));
+    });
+  });
 
   group('auto-lock prevention', () {
     test('is off by default even for a connected client', () async {
@@ -508,9 +582,10 @@ void main() {
     final firstConnect = manager.onConnectRequest('device-a', {});
     final secondConnect = manager.onConnectRequest('device-b', {});
 
-    // Native demand is restored before starting/attaching capture.
+    // Negotiation shares the tracks without requesting any output.
     await pumpEventQueue();
     expect(screenCapture.ensureStartedCount, 2);
+    expect(demands, [CaptureDemand.idle]);
 
     final stream = _FakeMediaStream();
     final track = _FakeMediaStreamTrack();
@@ -551,6 +626,8 @@ void main() {
 
       expect(session.closeCount, 1);
       expect(screenCapture.stopCount, 1);
+      expect(demands, isNotEmpty);
+      expect(demands, everyElement(CaptureDemand.idle));
       expect(manager.connectedClientCount, 0);
     });
 
@@ -636,28 +713,109 @@ void main() {
     expect(screenCapture.stopCount, 1);
   });
 
-  group('shared video capture demand', () {
+  for (final throws in [false, true]) {
+    test(
+      'last disconnect stops capture despite a ${throws ? 'failed' : 'blocked'} close',
+      () async {
+        final session = await connectClient('device-a');
+        session.setConnectionState(
+          RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+        );
+        final closed = session.closeCompleter = Completer<void>();
+        manager.onDisconnectRequest('device-a');
+        if (throws) closed.completeError(StateError('peer close failed'));
+        try {
+          await pumpEventQueue();
+          expect(session.closeCount, 1);
+          expect(screenCapture.stopCount, 1);
+          expect(manager.connectedClientCount, 0);
+        } finally {
+          if (!closed.isCompleted) closed.complete();
+        }
+      },
+    );
+  }
+
+  test('shutdown stops capture while a peer close is blocked', () async {
+    final session = await connectClient('device-a');
+    final closed = session.closeCompleter = Completer<void>();
+    final shutdown = manager.shutdown();
+    try {
+      await pumpEventQueue();
+      expect(session.closeCount, 1);
+      expect(screenCapture.shutdownCount, 1);
+    } finally {
+      closed.complete();
+      await shutdown;
+    }
+  });
+
+  group('shared capture demand', () {
+    const idle = CaptureDemand.idle;
+    const audioOnly = CaptureDemand.audioOnly;
+    const video = CaptureDemand.video;
+
     void setPaused(String deviceId, bool paused) =>
         manager.onSessionDataChannelMessage(
           deviceId,
           '{"type":"set_video_paused","data":{"paused":$paused}}',
         );
 
+    test('failed negotiation cannot start or refresh capture', () async {
+      final pending = await connectClient('device-a');
+      pending.setConnectionState(
+        RTCPeerConnectionState.RTCPeerConnectionStateConnecting,
+      );
+      setPaused('device-a', false);
+      manager.onSessionDataChannelMessage(
+        'device-a',
+        '{"type":"refresh_video"}',
+      );
+      await pumpEventQueue();
+      pending.setConnectionState(
+        RTCPeerConnectionState.RTCPeerConnectionStateFailed,
+      );
+      await pumpEventQueue();
+      expect(demands, [idle]);
+      expect(wakeCount, 0);
+      expect(refreshCount, 0);
+      expect(screenCapture.stopCount, 1);
+    });
+
+    test(
+      'pause received before Connected allows only opted-in audio',
+      () async {
+        final pending = await connectClient('device-a');
+        setPaused('device-a', true);
+        await pumpEventQueue();
+        expect(demands, [idle]);
+        pending.setConnectionState(
+          RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+        );
+        await pumpEventQueue();
+        expect(demands, [idle, audioOnly]);
+        manager.onDisconnectRequest('device-a');
+        await pumpEventQueue();
+        expect(demands, [idle, audioOnly, idle]);
+      },
+    );
+
     test(
       'suspends only when every client is tucked and resumes in place',
       () async {
-        final first = await connectClient('device-a');
-        final second = await connectClient('device-b');
-        expect(capturePauses, [false]);
+        final first = await connectedClient('device-a');
+        final second = await connectedClient('device-b');
+        expect(demands, [idle, video]);
 
         setPaused('device-a', true);
         await pumpEventQueue();
-        expect(capturePauses, [
-          false,
+        expect(demands, [
+          idle,
+          video,
         ], reason: 'second client still needs video');
         setPaused('device-b', true);
         await pumpEventQueue();
-        expect(capturePauses, [false, true]);
+        expect(demands, [idle, video, audioOnly]);
         expect(wakeCount, 0);
         expect(screenCapture.stopCount, 0);
         expect(first.closeCount, 0);
@@ -665,7 +823,7 @@ void main() {
 
         setPaused('device-a', false);
         await pumpEventQueue();
-        expect(capturePauses, [false, true, false]);
+        expect(demands, [idle, video, audioOnly, video]);
         expect(wakeCount, 1);
         expect(first.videoTrack, same(second.videoTrack));
         expect(first.initializeCount, 1);
@@ -677,56 +835,66 @@ void main() {
     test(
       'disconnecting the last viewer suspends remaining terminal clients',
       () async {
-        await connectClient('device-a');
-        await connectClient('device-b');
+        await connectedClient('device-a');
+        await connectedClient('device-b');
         setPaused('device-a', true);
         await pumpEventQueue();
         manager.onDisconnectRequest('device-b');
         await pumpEventQueue();
-        expect(capturePauses, [false, true]);
+        expect(demands, [idle, video, audioOnly]);
         expect(screenCapture.stopCount, 0);
         expect(sessions['device-a']!.closeCount, 0);
       },
     );
 
-    test('new and replacement sessions restore capture before setup', () async {
-      final first = await connectClient('device-a');
+    test('a pending peer keeps tracks but never keeps capture alive', () async {
+      await connectedClient('device-a');
       setPaused('device-a', true);
       await pumpEventQueue();
-      await connectClient('device-b');
-      expect(capturePauses, [false, true, false]);
-      setPaused('device-b', true);
+      final pending = await connectClient('device-b');
+      expect(demands, [idle, video, audioOnly]);
+      manager.onDisconnectRequest('device-a');
       await pumpEventQueue();
-      await connectClient('device-a');
-      expect(capturePauses, [false, true, false, true, false]);
-      expect(sessions['device-a'], isNot(same(first)));
-      expect(first.closeCount, 1);
-      expect(sessions['device-a']!.videoPauses, isEmpty);
+      expect(demands, [idle, video, audioOnly, idle]);
+      expect(screenCapture.stopCount, 0);
+      pending.setConnectionState(
+        RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+      );
+      await pumpEventQueue();
+      expect(demands.last, video);
+      expect(pending.offerCount, 1);
+    });
+
+    test('replacement stays idle until the new peer connects', () async {
+      final first = await connectedClient('device-a');
+      setPaused('device-a', true);
+      await pumpEventQueue();
+      final closed = Completer<void>();
+      first.closeCompleter = closed;
+      final connect = manager.onConnectRequest('device-a', {});
+      await pumpEventQueue();
+      expect(demands, [idle, video, audioOnly, idle]);
+      expect(sessions['device-a'], same(first));
+      closed.complete();
+      await connect;
+      expect(demands, [idle, video, audioOnly, idle]);
+      first.setConnectionState(
+        RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+      );
+      await pumpEventQueue();
+      expect(demands.last, idle);
+      sessions['device-a']!.setConnectionState(
+        RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+      );
+      await pumpEventQueue();
+      expect(demands.last, video);
     });
 
     test(
-      'pending replacement setup keeps video demand while old peer closes',
+      'a cancelled reconnect does not interrupt another audio-only client',
       () async {
-        final first = await connectClient('device-a');
-        setPaused('device-a', true);
-        await pumpEventQueue();
-        final closed = Completer<void>();
-        first.closeCompleter = closed;
-        final connect = manager.onConnectRequest('device-a', {});
-        await pumpEventQueue();
-        expect(capturePauses, [false, true, false]);
-        expect(sessions['device-a'], same(first));
-        closed.complete();
-        await connect;
-        expect(capturePauses, [false, true, false]);
-      },
-    );
-
-    test(
-      'cancelled reconnect releases demand before old peer finishes closing',
-      () async {
-        await connectClient('device-a');
-        final second = await connectClient('device-b');
+        await connectedClient('device-a');
+        final second = await connectedClient('device-b');
         setPaused('device-a', true);
         setPaused('device-b', true);
         await pumpEventQueue();
@@ -734,26 +902,26 @@ void main() {
         second.closeCompleter = closed;
         final reconnect = manager.onConnectRequest('device-b', {});
         await pumpEventQueue();
-        expect(capturePauses, [false, true, false]);
+        expect(demands, [idle, video, audioOnly]);
         manager.onDisconnectRequest('device-b');
         await pumpEventQueue();
-        expect(capturePauses, [false, true, false, true]);
+        expect(demands, [idle, video, audioOnly]);
         expect(screenCapture.stopCount, 0);
         closed.complete();
         await reconnect;
-        expect(capturePauses, [false, true, false, true]);
+        expect(demands, [idle, video, audioOnly]);
       },
     );
 
     test('native resume completes before display wake', () async {
-      await connectClient('device-a');
+      await connectedClient('device-a');
       setPaused('device-a', true);
       await pumpEventQueue();
       final resumed = Completer<bool>();
-      setVideoCapturePaused = (_) => resumed.future;
+      setCaptureDemand = (_) => resumed.future;
       setPaused('device-a', false);
       await pumpEventQueue();
-      expect(capturePauses, [false, true, false]);
+      expect(demands, [idle, video, audioOnly, video]);
       expect(wakeCount, 0);
       resumed.complete(true);
       await pumpEventQueue();
@@ -763,20 +931,20 @@ void main() {
     test(
       'rapid retuck serializes native calls and cancels stale wake',
       () async {
-        await connectClient('device-a');
+        await connectedClient('device-a');
         setPaused('device-a', true);
         await pumpEventQueue();
         final resumed = Completer<bool>();
-        setVideoCapturePaused = (paused) =>
-            paused ? Future.value(true) : resumed.future;
+        setCaptureDemand = (demand) =>
+            demand == video ? resumed.future : Future.value(true);
         setPaused('device-a', false);
         await pumpEventQueue();
         setPaused('device-a', true);
         await pumpEventQueue();
-        expect(capturePauses, [false, true, false]);
+        expect(demands, [idle, video, audioOnly, video]);
         resumed.complete(true);
         await pumpEventQueue();
-        expect(capturePauses, [false, true, false, true]);
+        expect(demands, [idle, video, audioOnly, video, audioOnly]);
         expect(wakeCount, 0);
       },
     );
@@ -784,8 +952,8 @@ void main() {
     test(
       'tucked clients cannot refresh even if another client is viewing',
       () async {
-        await connectClient('device-a');
-        await connectClient('device-b');
+        await connectedClient('device-a');
+        await connectedClient('device-b');
         setPaused('device-a', true);
         await pumpEventQueue();
         manager.onSessionDataChannelMessage(
@@ -795,12 +963,12 @@ void main() {
         await pumpEventQueue();
         expect(wakeCount, 0);
         expect(refreshCount, 0);
-        expect(capturePauses, [false]);
+        expect(demands, [idle, video]);
       },
     );
 
     test('tuck during a pending refresh cancels recovery', () async {
-      await connectClient('device-a');
+      await connectedClient('device-a');
       final woke = Completer<bool>();
       wakeDisplay = () => woke.future;
       manager.onSessionDataChannelMessage(
@@ -813,25 +981,25 @@ void main() {
       woke.complete(true);
       await pumpEventQueue();
       expect(refreshCount, 0);
-      expect(capturePauses, [false, true]);
+      expect(demands, [idle, video, audioOnly]);
     });
 
     for (final throws in [false, true]) {
       test(
         'failed pause retries on the next demand event (throws=$throws)',
         () async {
-          await connectClient('device-a');
-          setVideoCapturePaused = (_) async {
+          await connectedClient('device-a');
+          setCaptureDemand = (_) async {
             if (throws) throw StateError('native failure');
             return false;
           };
           setPaused('device-a', true);
           await pumpEventQueue();
-          expect(capturePauses, [false, true]);
-          setVideoCapturePaused = (_) async => true;
+          expect(demands, [idle, video, audioOnly]);
+          setCaptureDemand = (_) async => true;
           setPaused('device-a', true);
           await pumpEventQueue();
-          expect(capturePauses, [false, true, true]);
+          expect(demands, [idle, video, audioOnly, audioOnly]);
           expect(sessions['device-a']!.closeCount, 0);
         },
       );
@@ -840,12 +1008,12 @@ void main() {
     test(
       'shutdown fences an in-flight resume and leaves capture paused',
       () async {
-        await connectClient('device-a');
+        await connectedClient('device-a');
         setPaused('device-a', true);
         await pumpEventQueue();
         final resumed = Completer<bool>();
-        setVideoCapturePaused = (paused) =>
-            paused ? Future.value(true) : resumed.future;
+        setCaptureDemand = (demand) =>
+            demand == video ? resumed.future : Future.value(true);
         setPaused('device-a', false);
         await pumpEventQueue();
         final shutdown = manager.shutdown();
@@ -853,7 +1021,7 @@ void main() {
         expect(screenCapture.shutdownCount, 0);
         resumed.complete(true);
         await shutdown;
-        expect(capturePauses, [false, true, false, true]);
+        expect(demands, [idle, video, audioOnly, video, idle]);
         expect(wakeCount, 0);
         expect(screenCapture.shutdownCount, 1);
       },
@@ -867,8 +1035,8 @@ void main() {
         videoTrack: _FakeMediaStreamTrack(),
       ),
     );
-    await manager.onConnectRequest('device-a', {});
-    await manager.onConnectRequest('device-b', {});
+    await connectedClient('device-a');
+    await connectedClient('device-b');
 
     void setPaused(bool paused) => manager.onSessionDataChannelMessage(
       'device-a',
@@ -903,7 +1071,7 @@ void main() {
           videoTrack: _FakeMediaStreamTrack(),
         ),
       );
-      await manager.onConnectRequest('device-a', {});
+      await connectedClient('device-a');
       final wakeCompleter = Completer<bool>();
       wakeDisplay = () => wakeCompleter.future;
 
@@ -936,8 +1104,8 @@ void main() {
           videoTrack: _FakeMediaStreamTrack(),
         ),
       );
-      await manager.onConnectRequest('device-a', {});
-      await manager.onConnectRequest('device-b', {});
+      await connectedClient('device-a');
+      await connectedClient('device-b');
       final session = sessions['device-a']!;
       final wakeCompleter = Completer<bool>();
       wakeDisplay = () => wakeCompleter.future;
@@ -972,7 +1140,7 @@ void main() {
           videoTrack: _FakeMediaStreamTrack(),
         ),
       );
-      await manager.onConnectRequest('device-a', {});
+      await connectedClient('device-a');
       final wakeCompleter = Completer<bool>();
       wakeDisplay = () => wakeCompleter.future;
       manager.onSessionDataChannelMessage(
@@ -980,7 +1148,7 @@ void main() {
         '{"type":"refresh_video"}',
       );
       await pumpEventQueue();
-      await manager.onConnectRequest('device-a', {});
+      await connectedClient('device-a');
       wakeCompleter.complete(true);
       await pumpEventQueue();
       expect(wakeCount, 1);
@@ -1019,8 +1187,8 @@ void main() {
           videoTrack: _FakeMediaStreamTrack(),
         ),
       );
-      await manager.onConnectRequest('device-a', {});
-      await manager.onConnectRequest('device-b', {});
+      await connectedClient('device-a');
+      await connectedClient('device-b');
     });
 
     test('immediately echoes only to the originating peer without a PTY', () {
@@ -1317,6 +1485,18 @@ class _RecordingSignalingService extends SignalingService {
   void sendServerMessage(String type, Map<String, dynamic> data) {
     serverMessages.add({'type': type, 'data': data});
   }
+
+  final List<({String? to, List<Map<String, dynamic>>? iceServers})> offers =
+      [];
+
+  @override
+  Future<void> sendWebRTCOffer(
+    String sdp, {
+    String? to,
+    List<Map<String, dynamic>>? iceServers,
+  }) async {
+    offers.add((to: to, iceServers: iceServers));
+  }
 }
 
 class _RecordingNetworkMonitor implements NetworkMonitor {
@@ -1366,6 +1546,8 @@ class _RecordingClientSession extends ClientSession {
     required super.deviceId,
     required super.generation,
     required super.delegate,
+    super.clientIceServers,
+    super.tunnelEnabled,
   });
 
   @override
@@ -1400,6 +1582,7 @@ class _RecordingClientSession extends ClientSession {
   @override
   Future<void> createOffer({bool iceRestart = false}) async {
     offerCount++;
+    delegate.onSessionOffer(deviceId, RTCSessionDescription('v=0', 'offer'));
   }
 
   @override

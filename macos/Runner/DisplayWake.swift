@@ -49,18 +49,18 @@ class DisplayWakePlugin: NSObject, FlutterPlugin {
             result(wakeDisplayIfNeeded())
         case "refreshVideoCapture":
             result(RefreshScreenCapture())
-        case "setVideoCapturePaused":
-            guard let arguments = call.arguments as? [String: Any],
-                  let paused = arguments["paused"] as? NSNumber,
-                  CFGetTypeID(paused) == CFBooleanGetTypeID() else {
+        case "setCaptureDemand":
+            switch call.arguments as? String {
+            case "idle": result(SetScreenCaptureDemand(false, true))
+            case "audioOnly": result(SetScreenCaptureDemand(true, true))
+            case "video": result(SetScreenCaptureDemand(true, false))
+            default:
                 result(FlutterError(
                     code: "invalid_arguments",
-                    message: "setVideoCapturePaused requires {'paused': boolean}",
+                    message: "Expected idle, audioOnly or video capture demand",
                     details: nil
                 ))
-                return
             }
-            result(SetScreenCaptureVideoPaused(paused.boolValue))
         case "setSystemAudioCaptureEnabled":
             guard let arguments = call.arguments as? [String: Any],
                   let enabled = arguments["enabled"] as? NSNumber,

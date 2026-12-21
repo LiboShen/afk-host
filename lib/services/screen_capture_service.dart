@@ -263,22 +263,25 @@ class ScreenCaptureService implements ScreenCapture {
     try {
       // Set shared native intent before asynchronous capturer registration.
       await _syncAudioStreaming();
-      await _wakeDisplay();
-      await Future<void>.delayed(_captureDelay);
-
-      final sources = await _desktopCapturer.getSources(
-        types: [SourceType.Screen],
-      );
-      if (sources.isEmpty) {
-        hlog('No screen sources available', source: 'ScreenCapture');
-        return null;
+      // On macOS the native capturer selects the display when connected.
+      // Even getSources() asks WebRTC to capture thumbnails during negotiation.
+      String? sourceId;
+      if (_platform != ScreenCapturePlatform.macOS) {
+        await _wakeDisplay();
+        await Future<void>.delayed(_captureDelay);
+        final sources = await _desktopCapturer.getSources(
+          types: [SourceType.Screen],
+        );
+        if (sources.isEmpty) {
+          hlog('No screen sources available', source: 'ScreenCapture');
+          return null;
+        }
+        sourceId = sources.first.id;
+        hlog(
+          'Capturing screen: ${sources.first.name} (id: $sourceId)',
+          source: 'ScreenCapture',
+        );
       }
-
-      final source = sources.first;
-      hlog(
-        'Capturing screen: ${source.name} (id: ${source.id})',
-        source: 'ScreenCapture',
-      );
 
       // macOS 13+ returns a dormant audio track even when capture is disabled,
       // so later preference changes need neither new tracks nor renegotiation.
@@ -287,7 +290,7 @@ class ScreenCaptureService implements ScreenCapture {
       final audioEnabled = _audioStreamingEnabled();
       mediaStream = await _mediaDevices.getDisplayMedia({
         'video': {
-          'deviceId': {'exact': source.id},
+          if (sourceId != null) 'deviceId': {'exact': sourceId},
           'mandatory': {'minWidth': 1920, 'minHeight': 1080, 'frameRate': 30.0},
         },
         'audio': audioEnabled,
@@ -328,9 +331,9 @@ class ScreenCaptureService implements ScreenCapture {
         );
       }
 
-      await _setStreamingDisplayId(source.id);
+      if (sourceId != null) await _setStreamingDisplayId(sourceId);
 
-      hlog('Screen capture started', source: 'ScreenCapture');
+      hlog('Screen tracks ready', source: 'ScreenCapture');
       return SharedScreenCapture(
         mediaStream: mediaStream,
         videoTrack: videoTrack,

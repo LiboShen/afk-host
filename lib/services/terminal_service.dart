@@ -27,8 +27,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:afk_shared/afk_shared.dart' show kTerminalHolderHost;
+import 'package:afk_terminal/afk_terminal.dart';
 import 'package:flterm/flterm.dart';
+// ignore: implementation_imports
+import 'package:flterm/src/widgets/terminal_view_binding.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_pty/flutter_pty.dart';
 
 import 'log_service.dart';
@@ -80,6 +84,31 @@ class TerminalSession {
   String? get cwd => _cwd;
   String? _cwd;
 
+  /// The shell process's actual working directory, for shells that do not
+  /// report one. Null when unknown or unsupported on this platform.
+  Future<String?> processWorkingDirectory() async {
+    final pid = _pty?.pid;
+    if (pid == null) return null;
+    try {
+      if (Platform.isLinux) {
+        return Link('/proc/$pid/cwd').resolveSymbolicLinksSync();
+      }
+      if (!Platform.isMacOS) return null;
+      final result = await Process.run('lsof', [
+        '-a',
+        '-p',
+        '$pid',
+        '-d',
+        'cwd',
+        '-Fn',
+      ]);
+      for (final line in '${result.stdout}'.split('\n')) {
+        if (line.startsWith('n/')) return line.substring(1);
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// Called when display metadata — the OSC title or [cwd] — changes.
   /// The manager wires this to notify UI listeners; sessions stay
   /// decoupled from widgets.
@@ -120,8 +149,48 @@ class TerminalSession {
   /// wires this to dispose the session so viewers stay in sync.
   void Function()? onExit;
 
+  /// AFK's version, reported to programs as TERM_PROGRAM_VERSION and in the
+  /// XTVERSION reply. Set once at startup.
+  static String appVersion = '';
+
+  /// Where OSC 52 clipboard writes go: the host's own clipboard, the same
+  /// one AFK's terminal paste reads and tools like `pbcopy` write.
+  /// Replaceable in tests.
+  static void Function(String text) clipboardWriter = (text) =>
+      unawaited(Clipboard.setData(ClipboardData(text: text)));
+
+  /// Largest OSC 52 write accepted, in bytes of text.
+  static const maxClipboardBytes = 1024 * 1024;
+
+  /// Handles an OSC 52 write from a program in this terminal. Only the host's
+  /// emulator registers this, so each write lands once however many phones
+  /// mirror the session. Reads (`OSC 52 ; c ; ?`) have no handler and are
+  /// never answered. Empty writes do not clear the clipboard.
+  @visibleForTesting
+  static ClipboardWriteResult handleClipboardWrite(ClipboardWrite write) {
+    if (write.location != ClipboardLocation.standard) {
+      return ClipboardWriteResult.denied;
+    }
+    final text = write.contents
+        .where((c) => c.mime.startsWith('text/plain'))
+        .firstOrNull;
+    if (text == null || text.data.isEmpty) return ClipboardWriteResult.denied;
+    if (text.data.length > maxClipboardBytes) {
+      return ClipboardWriteResult.denied;
+    }
+    clipboardWriter(utf8.decode(text.data, allowMalformed: true));
+    return ClipboardWriteResult.success;
+  }
+
   TerminalSession({required this.id, this.title = 'Terminal'})
     : controller = TerminalController() {
+    installAfkTerminalIdentity(
+      // flterm exposes the emulator only through its view binding.
+      // ignore: invalid_use_of_internal_member
+      (controller as TerminalViewBinding).terminal,
+      appVersion,
+    );
+    controller.onClipboardWrite = handleClipboardWrite;
     // TerminalController installs flterm's decoder on first construction;
     // replace it with the host's bounded cache before any PTY bytes arrive.
     TerminalImageDecoder.shared.install();
@@ -389,9 +458,18 @@ class TerminalSession {
     return (parts.first, parts.skip(1).toList());
   }
 
-  Map<String, String> _shellEnvironment() {
+  Map<String, String> _shellEnvironment() =>
+      shellEnvironment(Platform.environment, appVersion);
+
+  /// The PTY environment: a useful subset of the host's so login shells,
+  /// mise and nvm behave, and AFK's own terminal identity rather than that
+  /// of whatever terminal the host app was started from.
+  @visibleForTesting
+  static Map<String, String> shellEnvironment(
+    Map<String, String> host,
+    String version,
+  ) {
     final env = <String, String>{};
-    // Copy a useful subset so login shells / mise / nvm behave.
     for (final k in const [
       'PATH',
       'HOME',
@@ -399,12 +477,11 @@ class TerminalSession {
       'LOGNAME',
       'LANG',
       'LC_ALL',
-      'TERM_PROGRAM',
-      'COLORTERM',
     ]) {
-      final v = Platform.environment[k];
+      final v = host[k];
       if (v != null && v.isNotEmpty) env[k] = v;
     }
+    env.addAll(afkTerminalEnvironment(version));
     env['TERM'] = 'xterm-256color';
     return env;
   }

@@ -1,2 +1,3 @@
-// Exposes native screen-capture recovery to the Swift platform-channel plugin.
+// Exposes native media setup and capture controls to the Swift host.
+#import "PeerConnectionFactorySwizzle.h"
 #import "ScreenCapturerSwizzle.h"

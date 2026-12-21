@@ -59,6 +59,31 @@ void main() {
     selectedAudioInputs = [];
   });
 
+  test(
+    'macOS prepares tracks without waking or capturing thumbnails',
+    () async {
+      final stream = _RecordingMediaStream(
+        videoTracks: [_RecordingMediaStreamTrack()],
+        audioTracks: [_RecordingMediaStreamTrack()],
+      );
+      mediaDevices.displayResponses.add(() async => stream);
+      final service = createService(
+        platform: ScreenCapturePlatform.macOS,
+        audioEnabled: true,
+      );
+      final tracks = await service.ensureStarted();
+
+      expect(tracks?.mediaStream, same(stream));
+      expect(wakeCount, 0);
+      expect(capturer.getSourcesCount, 0);
+      expect(
+        mediaDevices.displayConstraints.single['video'],
+        isNot(contains('deviceId')),
+      );
+      await service.shutdown();
+    },
+  );
+
   test('concurrent callers share exactly one capture startup', () async {
     final displayStreamCompleter = Completer<MediaStream>();
     mediaDevices.displayResponses.add(() => displayStreamCompleter.future);

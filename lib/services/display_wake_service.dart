@@ -8,6 +8,9 @@ import 'package:flutter/services.dart';
 
 import 'log_service.dart';
 
+/// Connected viewers may receive video; audio always requires host opt-in.
+enum CaptureDemand { idle, audioOnly, video }
+
 class DisplayWakeService {
   DisplayWakeService._();
   static final shared = DisplayWakeService._();
@@ -34,19 +37,18 @@ class DisplayWakeService {
     }
   }
 
-  /// Suspends shared video capture while preserving WebRTC tracks.
-  /// System audio uses a minimal audio-only stream; switching streams may
-  /// briefly interrupt samples. Other backends retain sender-only pauses.
-  Future<bool> setVideoCapturePaused(bool paused) async {
+  /// Idle blocks both SCK outputs without discarding negotiated WebRTC tracks.
+  Future<bool> setCaptureDemand(CaptureDemand demand) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) return true;
     try {
-      return await _channel.invokeMethod<bool>('setVideoCapturePaused', {
-            'paused': paused,
-          }) ??
+      return await _channel.invokeMethod<bool>(
+            'setCaptureDemand',
+            demand.name,
+          ) ??
           false;
     } catch (error) {
       hlog(
-        'Failed to set video capture pause: $error',
+        'Failed to set capture demand: $error',
         source: 'DisplayWakeService',
       );
       return false;

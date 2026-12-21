@@ -8,6 +8,7 @@
 ///   TerminalMouseState
 /// - **Crypto:** Ed25519 key generation, signing, verification
 /// - **Constants:** size limits and message type strings
+/// - **Previews:** the tunnel stream codec and preview list messages
 library;
 
 export 'src/crypto.dart'
@@ -59,6 +60,12 @@ export 'src/protocol/envelope.dart'
         PairedKeyLookup,
         authenticateSignalingEnvelope;
 
+export 'src/protocol/ice_path.dart'
+    show IcePathKind, IceStatsEntry, describeIcePath;
+
+export 'src/protocol/ice_servers.dart'
+    show kMaxIceServerEntries, hasTurnServer, mergeIceServers, parseIceServers;
+
 export 'src/protocol/incremental_utf8_decoder.dart' show IncrementalUtf8Decoder;
 
 export 'src/protocol/terminal_frame.dart'
@@ -67,6 +74,8 @@ export 'src/protocol/terminal_frame.dart'
 export 'src/protocol/terminal_mouse_state.dart' show TerminalMouseState;
 
 export 'src/protocol/message_types.dart';
+
+export 'src/protocol/preview.dart';
 
 export 'src/protocol/protocol_log.dart' show ProtocolLogSink;
 
@@ -77,5 +86,7 @@ export 'src/protocol/pairing.dart'
         PairingHostResult,
         PairingInvitation,
         PairingJoinRequest;
+
+export 'src/protocol/tunnel.dart';
 
 export 'src/protocol/wire_message.dart' show WireMessage, WireMessageCodec;

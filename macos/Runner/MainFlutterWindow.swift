@@ -51,6 +51,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         setFrame(windowFrame, display: false)
 
         RegisterGeneratedPlugins(registry: flutterViewController)
+        // A fast incoming offer can precede the delayed auto-install hooks.
+        InstallPeerConnectionFactorySwizzle()
+        InstallScreenCapturerSwizzle()
 
         // Register custom plugins
         InputInjection.register(with: flutterViewController.registrar(forPlugin: "InputInjection"))

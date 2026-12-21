@@ -22,16 +22,18 @@ void InstallScreenCapturerSwizzle(void);
 /// the display or replacing the WebRTC source/track. NO when none are live.
 BOOL RefreshScreenCapture(void);
 
-/// Sets shared video demand without replacing WebRTC tracks. Accepted even
-/// before capture starts; requested system audio continues in audio-only mode.
-/// YES means intent accepted (macOS 12.3+), not that async SCK start succeeded.
-BOOL SetScreenCaptureVideoPaused(BOOL paused);
+/// Atomically gate both SCK outputs on connectivity, preserving negotiated
+/// tracks and the system-audio preference while no peer is connected.
+BOOL SetScreenCaptureDemand(BOOL connected, BOOL videoPaused);
 
 /// Sets shared system-audio intent, including before getDisplayMedia starts.
 /// Disabling releases audio-only capture or restores video-only capture without
 /// replacing WebRTC sources/tracks. YES means intent accepted (macOS 13+), not
 /// that asynchronous SCK capture succeeded. Dart also controls audio track.enabled.
 BOOL SetScreenCaptureAudioEnabled(BOOL enabled);
+
+/// Display selected by SCK for this session, or zero before selection.
+uint32_t ScreenCaptureDisplayID(void);
 
 /// Reads shared desired state so explicit display wake also respects a pause.
 BOOL IsScreenCaptureVideoPaused(void);

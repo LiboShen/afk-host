@@ -26,7 +26,11 @@ import 'network_monitor_service.dart';
 import 'permissions_service.dart';
 import 'push_notification_service.dart';
 import 'screen_capture_service.dart';
+import 'preview_control.dart';
+import 'preview_proxy.dart';
+import 'preview_registry.dart';
 import 'terminal_bridge.dart';
+import 'terminal_session_manager.dart';
 
 import 'signaling_service.dart';
 import 'window_manager_service.dart';
@@ -37,6 +41,8 @@ typedef ClientSessionFactory =
       required String deviceId,
       required int generation,
       required ClientSessionDelegate delegate,
+      List<Map<String, dynamic>> clientIceServers,
+      bool tunnelEnabled,
     });
 
 class RemoteSessionManager extends ChangeNotifier
@@ -48,7 +54,7 @@ class RemoteSessionManager extends ChangeNotifier
   final ScreenCapture _screenCapture;
   final Future<bool> Function() _wakeDisplay;
   final Future<bool> Function() _refreshVideoCapture;
-  final Future<bool> Function(bool) _setVideoCapturePaused;
+  final Future<bool> Function(CaptureDemand) _setCaptureDemand;
   final Future<bool> Function(bool) _setPreventAutoLock;
   final ValueListenable<bool> _preventAutoLockEnabled;
   final Duration _offerDelay;
@@ -62,9 +68,9 @@ class RemoteSessionManager extends ChangeNotifier
   // Video demand belongs to session identity, not device IDs that reconnect.
   // Unknown clients initially need video for compatibility with older clients.
   final Map<ClientSession, bool> _videoPaused = {};
-  bool? _capturePauseRequested;
-  bool _capturePauseNeedsRetry = false;
-  Future<void> _capturePauseUpdate = Future<void>.value();
+  CaptureDemand? _requestedDemand;
+  bool _captureDemandNeedsRetry = false;
+  Future<void> _captureDemandUpdate = Future<void>.value();
 
   /// Active client sessions, keyed by device ID.
   final Map<String, ClientSession> _sessions = {};
@@ -73,6 +79,10 @@ class RemoteSessionManager extends ChangeNotifier
 
   /// Terminal bridge per connected client.
   final Map<String, TerminalBridge> _terminalBridges = {};
+
+  /// Per-client preview messages; the list itself is shared by all clients.
+  final Map<String, PreviewControl> _previewControls = {};
+  late final PreviewProxy _previewProxy = PreviewProxy();
 
   /// Current setup generation for each device. The sequence remains global so
   /// a cancelled generation can never become current again, but staleness is
@@ -112,7 +122,7 @@ class RemoteSessionManager extends ChangeNotifier
     ScreenCapture? screenCapture,
     Future<bool> Function()? wakeDisplay,
     Future<bool> Function()? refreshVideoCapture,
-    Future<bool> Function(bool)? setVideoCapturePaused,
+    Future<bool> Function(CaptureDemand)? setCaptureDemand,
     Future<bool> Function(bool)? setPreventAutoLock,
     ValueListenable<bool>? preventAutoLockEnabled,
     Duration offerDelay = const Duration(milliseconds: 500),
@@ -124,9 +134,8 @@ class RemoteSessionManager extends ChangeNotifier
        _wakeDisplay = wakeDisplay ?? DisplayWakeService.shared.wakeDisplay,
        _refreshVideoCapture =
            refreshVideoCapture ?? DisplayWakeService.shared.refreshVideoCapture,
-       _setVideoCapturePaused =
-           setVideoCapturePaused ??
-           DisplayWakeService.shared.setVideoCapturePaused,
+       _setCaptureDemand =
+           setCaptureDemand ?? DisplayWakeService.shared.setCaptureDemand,
        _setPreventAutoLock =
            setPreventAutoLock ?? DisplayWakeService.shared.setPreventAutoLock,
        _preventAutoLockEnabled =
@@ -149,7 +158,7 @@ class RemoteSessionManager extends ChangeNotifier
     NetworkMonitor? networkMonitor,
     Future<bool> Function()? wakeDisplay,
     Future<bool> Function()? refreshVideoCapture,
-    Future<bool> Function(bool)? setVideoCapturePaused,
+    Future<bool> Function(CaptureDemand)? setCaptureDemand,
     Future<bool> Function(bool)? setPreventAutoLock,
     ValueListenable<bool>? preventAutoLockEnabled,
     Duration offerDelay = Duration.zero,
@@ -161,7 +170,7 @@ class RemoteSessionManager extends ChangeNotifier
          screenCapture: screenCapture,
          wakeDisplay: wakeDisplay,
          refreshVideoCapture: refreshVideoCapture,
-         setVideoCapturePaused: setVideoCapturePaused,
+         setCaptureDemand: setCaptureDemand,
          setPreventAutoLock: setPreventAutoLock,
          preventAutoLockEnabled: preventAutoLockEnabled,
          offerDelay: offerDelay,
@@ -172,17 +181,22 @@ class RemoteSessionManager extends ChangeNotifier
     required String deviceId,
     required int generation,
     required ClientSessionDelegate delegate,
+    List<Map<String, dynamic>> clientIceServers = const [],
+    bool tunnelEnabled = false,
   }) {
     return ClientSession(
       deviceId: deviceId,
       generation: generation,
       delegate: delegate,
+      clientIceServers: clientIceServers,
+      tunnelEnabled: tunnelEnabled,
     );
   }
 
   /// Initialize and auto-connect to signaling server
   Future<void> initialize() async {
     if (_isShuttingDown) return;
+    PreviewRegistry.shared.workingDirectory = _terminalWorkingDirectory;
 
     await DeviceStorage.shared.initialize();
 
@@ -261,7 +275,7 @@ class RemoteSessionManager extends ChangeNotifier
       deadline.cancel();
     }
     _setupDeadlines.clear();
-    unawaited(_syncVideoCaptureDemand());
+    unawaited(_syncCaptureDemand());
     _signalingService.delegate = null;
     _networkMonitor.onNetworkBecameAvailable = null;
     _networkMonitor.onNetworkBecameUnavailable = null;
@@ -274,10 +288,10 @@ class RemoteSessionManager extends ChangeNotifier
   }
 
   Future<void> _performShutdown() async {
-    await _runShutdownStep('automatic lock prevention', () => _autoLockUpdate);
-    await _runShutdownStep('capture demand', () => _capturePauseUpdate);
-    await _runShutdownStep('signaling', _signalingService.disconnect);
-    await _runShutdownStep('network monitor', _networkMonitor.stopMonitoring);
+    await _runCleanupStep('automatic lock prevention', () => _autoLockUpdate);
+    await _runCleanupStep('capture demand', () => _captureDemandUpdate);
+    await _runCleanupStep('signaling', _signalingService.disconnect);
+    await _runCleanupStep('network monitor', _networkMonitor.stopMonitoring);
 
     final sessions = _sessions.values.toSet().toList();
     _sessions.clear();
@@ -286,31 +300,34 @@ class RemoteSessionManager extends ChangeNotifier
       bridge.dispose();
     }
     _terminalBridges.clear();
+    for (final control in _previewControls.values) {
+      control.dispose();
+    }
+    _previewControls.clear();
+    await _previewProxy.close();
 
     final sessionClosures = _sessionClosures.values.toList();
     for (final session in sessions) {
       sessionClosures.add(_closeClientSession(session));
     }
-    await Future.wait(
-      sessionClosures.map(
-        (close) => _runShutdownStep('client session', () => close),
-      ),
-    );
+    await Future.wait([
+      _runCleanupStep('screen capture', _screenCapture.shutdown),
+      ...sessionClosures,
+    ]);
 
-    await _runShutdownStep(
+    await _runCleanupStep(
       'cursor monitor',
       CursorService.shared.stopMonitoring,
     );
-    await _runShutdownStep(
+    await _runCleanupStep(
       'window monitor',
       WindowManagerService.shared.stopMonitoring,
     );
 
-    await _runShutdownStep('screen capture', _screenCapture.shutdown);
     _firstSessionStartTime = null;
   }
 
-  Future<void> _runShutdownStep(
+  Future<void> _runCleanupStep(
     String resource,
     FutureOr<void> Function() close,
   ) async {
@@ -371,6 +388,16 @@ class RemoteSessionManager extends ChangeNotifier
     DeviceStorage.shared.setLastConnectedClient(fromDeviceId);
     DeviceStorage.shared.setLastConnectedAt(DateTime.now());
 
+    // TURN servers the phone fetched for this session. The message is signed
+    // by a paired client; the list is still checked before WebRTC sees it.
+    final clientIceServers = parseIceServers(data[kFieldIceServers]);
+    final tunnel = data[kFieldTunnel];
+    final tunnelEnabled = tunnel is int && tunnel >= kTunnelVersion;
+    hlog(
+      'Client $fromDeviceId preview tunnel: ${tunnelEnabled ? 'yes' : 'no'}',
+      source: 'RemoteSession',
+    );
+
     final generation = _beginSessionGeneration(fromDeviceId);
 
     // If this client already has a session, clean it up first (reconnect case)
@@ -393,7 +420,12 @@ class RemoteSessionManager extends ChangeNotifier
     _signalingService.sendConnectAck(fromDeviceId);
 
     // Start the session
-    await _startClientSession(fromDeviceId, generation);
+    await _startClientSession(
+      fromDeviceId,
+      generation,
+      clientIceServers: clientIceServers,
+      tunnelEnabled: tunnelEnabled,
+    );
   }
 
   @override
@@ -415,7 +447,7 @@ class RemoteSessionManager extends ChangeNotifier
   Future<void> _retireDevice(String deviceId) async {
     _cancelSetupDeadline(deviceId);
     final cancelledSetup = _sessionGenerations.remove(deviceId) != null;
-    if (cancelledSetup) unawaited(_syncVideoCaptureDemand());
+    if (cancelledSetup) unawaited(_syncCaptureDemand());
     if (!_sessions.containsKey(deviceId)) {
       hlog(
         cancelledSetup
@@ -496,7 +528,8 @@ class RemoteSessionManager extends ChangeNotifier
     _signalingService.sendWebRTCOffer(
       offer.sdp!,
       to: deviceId,
-      iceServers: ClientSession.iceServers,
+      iceServers:
+          _sessions[deviceId]?.iceServers ?? ClientSession.hostIceServers,
     );
   }
 
@@ -532,6 +565,7 @@ class RemoteSessionManager extends ChangeNotifier
 
     hlog('[$deviceId] WebRTC state: $state', source: 'RemoteSession');
     _syncAutoLockPrevention();
+    unawaited(_syncCaptureDemand());
 
     if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
       _cancelSetupDeadline(deviceId);
@@ -578,6 +612,33 @@ class RemoteSessionManager extends ChangeNotifier
   void onSessionChunkedChannelOpen(String deviceId) {
     if (_isShuttingDown) return;
     hlog('[$deviceId] Chunked data channel open', source: 'RemoteSession');
+    final session = _sessions[deviceId];
+    if (session == null || !session.tunnelEnabled) return;
+    _previewControls.remove(deviceId)?.dispose();
+    final control = PreviewControl(
+      deviceId: deviceId,
+      send: session.sendChunkedMessage,
+    );
+    _previewControls[deviceId] = control;
+    control.sendList();
+  }
+
+  @override
+  void onSessionTunnelStream(String deviceId, TunnelStream stream) {
+    if (_isShuttingDown || !_sessions.containsKey(deviceId)) {
+      stream.reset();
+      return;
+    }
+    _previewProxy.handle(stream);
+  }
+
+  /// Where a relative file link from terminal [sid] is resolved.
+  static Future<String?> _terminalWorkingDirectory(int? sid) async {
+    final session = sid == null
+        ? TerminalSessionManager.shared.activeSession
+        : TerminalSessionManager.shared.sessionBySid(sid);
+    if (session == null) return null;
+    return session.cwd ?? await session.processWorkingDirectory();
   }
 
   @override
@@ -698,31 +759,42 @@ class RemoteSessionManager extends ChangeNotifier
     if (_isCurrentSessionGeneration(deviceId, generation)) {
       _sessionGenerations.remove(deviceId);
       _cancelSetupDeadline(deviceId);
-      unawaited(_syncVideoCaptureDemand());
+      unawaited(_syncCaptureDemand());
     }
   }
 
-  Future<void> _startClientSession(String deviceId, int generation) async {
+  Future<void> _startClientSession(
+    String deviceId,
+    int generation, {
+    List<Map<String, dynamic>> clientIceServers = const [],
+    bool tunnelEnabled = false,
+  }) async {
     try {
-      await _performStartClientSession(deviceId, generation);
+      await _performStartClientSession(
+        deviceId,
+        generation,
+        clientIceServers: clientIceServers,
+        tunnelEnabled: tunnelEnabled,
+      );
     } finally {
       // Failed or cancelled setup must not leave an otherwise-unused capture
       // alive. Successful setup remains represented in both demand maps.
       _syncAutoLockPrevention();
-      await _syncVideoCaptureDemand();
+      await _syncCaptureDemand();
       await _stopScreenCaptureIfUnused();
     }
   }
 
   Future<void> _performStartClientSession(
     String deviceId,
-    int generation,
-  ) async {
+    int generation, {
+    required List<Map<String, dynamic>> clientIceServers,
+    required bool tunnelEnabled,
+  }) async {
     if (_isShuttingDown) return;
 
-    // Clear a previous all-paused intent before a new capturer registers.
-    // Pending setup conservatively demands video until it can send controls.
-    await _syncVideoCaptureDemand();
+    // Publish demand before track registration, including on a fast reconnect.
+    await _syncCaptureDemand();
     if (_isShuttingDown || !_isCurrentSessionGeneration(deviceId, generation)) {
       return;
     }
@@ -747,6 +819,8 @@ class RemoteSessionManager extends ChangeNotifier
       deviceId: deviceId,
       generation: generation,
       delegate: this,
+      clientIceServers: clientIceServers,
+      tunnelEnabled: tunnelEnabled,
     );
 
     // Store session BEFORE initialize so onSessionChunkedChannelOpen can find it
@@ -772,7 +846,8 @@ class RemoteSessionManager extends ChangeNotifier
         _sessions.remove(deviceId);
       }
       _clearSessionGeneration(deviceId, generation);
-      await _closeClientSession(session);
+      // The setup finally block must release unused tracks even if close hangs.
+      unawaited(_closeClientSession(session));
       return;
     }
 
@@ -781,7 +856,7 @@ class RemoteSessionManager extends ChangeNotifier
       if (identical(_sessions[deviceId], session)) {
         _sessions.remove(deviceId);
       }
-      await _closeClientSession(session);
+      unawaited(_closeClientSession(session));
       return;
     }
     _updateNativeState();
@@ -795,7 +870,7 @@ class RemoteSessionManager extends ChangeNotifier
         !identical(_sessions[deviceId], session)) {
       if (identical(_sessions[deviceId], session)) {
         _sessions.remove(deviceId);
-        await _closeClientSession(session);
+        unawaited(_closeClientSession(session));
       }
       return;
     }
@@ -809,7 +884,7 @@ class RemoteSessionManager extends ChangeNotifier
     if (existing != null) return existing;
 
     late final Future<void> close;
-    close = session.close().whenComplete(() {
+    close = _runCleanupStep('client session', session.close).whenComplete(() {
       if (identical(_sessionClosures[session], close)) {
         _sessionClosures.remove(session);
       }
@@ -833,14 +908,18 @@ class RemoteSessionManager extends ChangeNotifier
     // Release idle deferral and video demand before slow peer/terminal teardown.
     _videoPaused.remove(session);
     _syncAutoLockPrevention();
-    unawaited(_syncVideoCaptureDemand());
+    unawaited(_syncCaptureDemand());
 
     hlog('Cleaning up session for $deviceId', source: 'RemoteSession');
 
     // Dispose terminal bridge for this client (sessions live on in the manager)
     _terminalBridges.remove(deviceId)?.dispose();
+    _previewControls.remove(deviceId)?.dispose();
 
-    await _closeClientSession(session);
+    // Native peer teardown can stall. Release unused tracks independently,
+    // but still wait for the old peer before replacing it on reconnect.
+    final close = _closeClientSession(session);
+    final stop = _stopScreenCaptureIfUnused();
 
     // If no more sessions, stop per-session monitoring. Capture remains alive
     // if another client setup is still pending.
@@ -860,8 +939,8 @@ class RemoteSessionManager extends ChangeNotifier
       WindowManagerService.shared.sendDataChannelMessage = null;
     }
 
-    await _stopScreenCaptureIfUnused();
     _updateNativeState();
+    await Future.wait([stop, close]);
   }
 
   // MARK: - Message Broadcasting
@@ -877,34 +956,39 @@ class RemoteSessionManager extends ChangeNotifier
 
   // MARK: - Helpers
 
-  Future<void> _syncVideoCaptureDemand() {
-    final pendingSetup = _sessionGenerations.entries.any(
-      (entry) => _sessions[entry.key]?.generation != entry.value,
-    );
-    final paused =
-        _isShuttingDown ||
-        (!pendingSetup &&
-            !_sessions.values.any((session) => _videoPaused[session] != true));
-    if (paused == _capturePauseRequested && !_capturePauseNeedsRetry) {
-      return _capturePauseUpdate;
+  Future<void> _syncCaptureDemand() {
+    // Pending peers share negotiated tracks, never the right to start SCK.
+    var demand = CaptureDemand.idle;
+    if (!_isShuttingDown) {
+      for (final session in _sessions.values) {
+        if (!session.isConnected) continue;
+        if (_videoPaused[session] != true) {
+          demand = CaptureDemand.video;
+          break;
+        }
+        demand = CaptureDemand.audioOnly;
+      }
     }
-    _capturePauseRequested = paused;
-    _capturePauseNeedsRetry = false;
-    _capturePauseUpdate = _capturePauseUpdate.then((_) async {
+    if (demand == _requestedDemand && !_captureDemandNeedsRetry) {
+      return _captureDemandUpdate;
+    }
+    _requestedDemand = demand;
+    _captureDemandNeedsRetry = false;
+    _captureDemandUpdate = _captureDemandUpdate.then((_) async {
       // Coalesce queued transitions, but serialize any native call in flight.
-      if (paused != _capturePauseRequested) return;
+      if (demand != _requestedDemand) return;
       var succeeded = false;
       try {
-        succeeded = await _setVideoCapturePaused(paused);
+        succeeded = await _setCaptureDemand(demand);
       } catch (error) {
         hlog('Capture demand update failed: $error', source: 'RemoteSession');
       }
-      if (paused == _capturePauseRequested) {
+      if (demand == _requestedDemand) {
         // Retry on the next demand event; never spin on an unavailable backend.
-        _capturePauseNeedsRetry = !succeeded;
+        _captureDemandNeedsRetry = !succeeded;
       }
     });
-    return _capturePauseUpdate;
+    return _captureDemandUpdate;
   }
 
   void _syncAutoLockPrevention() {
@@ -1001,6 +1085,8 @@ class RemoteSessionManager extends ChangeNotifier
       return;
     }
 
+    if (_processPreviewControlMessage(fromDeviceId, message)) return;
+
     // Per-session control is scoped to the sending client
     if (await _processSessionControlMessage(fromDeviceId, message)) {
       return;
@@ -1050,10 +1136,11 @@ class RemoteSessionManager extends ChangeNotifier
     final session = _sessions[fromDeviceId];
     if (session == null) return true;
     if (type == kControlRefreshVideo) {
-      if (_videoPaused[session] == true) return true;
-      await _syncVideoCaptureDemand();
+      if (!session.isConnected || _videoPaused[session] == true) return true;
+      await _syncCaptureDemand();
       if (_isShuttingDown ||
           !identical(_sessions[fromDeviceId], session) ||
+          !session.isConnected ||
           _videoPaused[session] == true) {
         return true;
       }
@@ -1061,6 +1148,7 @@ class RemoteSessionManager extends ChangeNotifier
       // A pending wake must not refresh for a retired or newly tucked peer.
       if (!_isShuttingDown &&
           identical(_sessions[fromDeviceId], session) &&
+          session.isConnected &&
           _videoPaused[session] != true) {
         await _refreshVideoCapture();
       }
@@ -1077,12 +1165,13 @@ class RemoteSessionManager extends ChangeNotifier
       return true;
     }
     _videoPaused[session] = paused;
-    final captureUpdate = _syncVideoCaptureDemand();
+    final captureUpdate = _syncCaptureDemand();
     await session.setVideoPaused(paused);
     await captureUpdate;
     if (!paused &&
         !_isShuttingDown &&
         identical(_sessions[fromDeviceId], session) &&
+        session.isConnected &&
         _videoPaused[session] == false) {
       // Capture startup wakes the display only once. It may have slept while
       // this client kept the desktop tucked; an active sender needs fresh frames.
@@ -1090,6 +1179,26 @@ class RemoteSessionManager extends ChangeNotifier
       await _wakeDisplay();
     }
     return true;
+  }
+
+  /// Process `preview_*` messages. Returns true if handled.
+  bool _processPreviewControlMessage(String fromDeviceId, String message) {
+    if (!message.contains('"preview_')) return false;
+    Object? json;
+    try {
+      json = jsonDecode(message);
+    } on FormatException {
+      return false;
+    }
+    if (json is! Map<String, dynamic>) return false;
+    final type = json[kFieldType];
+    if (type is! String || !type.startsWith('preview_')) return false;
+    final control = _previewControls[fromDeviceId];
+    if (control == null) {
+      hlog('[$fromDeviceId] $type before preview ready', source: 'Preview');
+      return true;
+    }
+    return control.handle(json);
   }
 
   /// Process terminal-native control messages (`terminal_*`) from the client.

@@ -5,6 +5,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -23,6 +24,7 @@ import 'ui/identity_recovery_view.dart';
 import 'ui/lifecycle_prompts.dart';
 import 'ui/settings_view.dart';
 import 'ui/onboarding_view.dart';
+import 'services/terminal_service.dart';
 import 'ui/terminal_view.dart';
 
 void main() async {
@@ -31,6 +33,11 @@ void main() async {
   // Initialize logging first
   await LogService.shared.initialize();
   hlog('AFK Host starting...', source: 'Main');
+
+  // Terminals report AFK's version to the programs running in them.
+  try {
+    TerminalSession.appVersion = (await PackageInfo.fromPlatform()).version;
+  } catch (_) {}
 
   if (Platform.isWindows) {
     final data = await rootBundle.load('assets/ca/isrg-root-x1.pem');
