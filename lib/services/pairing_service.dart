@@ -7,32 +7,27 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:afk_shared/afk_shared.dart';
 import 'package:http/http.dart' as http;
 
 import 'crypto_service.dart';
 import 'device_storage.dart';
 import 'log_service.dart';
 
-/// Result of a successful pairing
-class PairingResult {
-  final String iosDeviceId;
-  final String userId;
-  final String userPublicKey;
-  final String? deviceName;
-
-  PairingResult({
-    required this.iosDeviceId,
-    required this.userId,
-    required this.userPublicKey,
-    this.deviceName,
+/// Host-facing compatibility name for the shared pairing result DTO.
+class PairingResult extends PairingHostResult {
+  const PairingResult({
+    required super.iosDeviceId,
+    required super.userPublicKey,
+    super.deviceName,
   });
 
   factory PairingResult.fromJson(Map<String, dynamic> json) {
+    final result = PairingHostResult.fromJson(json);
     return PairingResult(
-      iosDeviceId: json['ios_device_id'] as String,
-      userId: json['user_id'] as String,
-      userPublicKey: json['user_public_key'] as String,
-      deviceName: json['device_name'] as String?,
+      iosDeviceId: result.iosDeviceId,
+      userPublicKey: result.userPublicKey,
+      deviceName: result.deviceName,
     );
   }
 }
@@ -64,7 +59,8 @@ class PairingService {
 
   /// Generate a random 6-character pairing code (A-Z only)
   String _generateCode() {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // Excludes I and O to avoid confusion
+    const chars =
+        'ABCDEFGHJKLMNPQRSTUVWXYZ'; // Excludes I and O to avoid confusion
     final random = Random.secure();
     return List.generate(6, (_) => chars[random.nextInt(chars.length)]).join();
   }
@@ -86,7 +82,10 @@ class PairingService {
 
     // Generate code
     _currentCode = _generateCode();
+    // NOTE: Keep the "Generated code:" format stable - tooling that watches
+    // container logs (docker logs) parses it.
     hlog('Generated code: $_currentCode', source: 'Pairing');
+    _printPairingBanner(_currentCode!);
 
     _state = PairingState.waitingForClient;
     yield _state;
@@ -106,18 +105,30 @@ class PairingService {
         _state = PairingState.success;
 
         // Store the paired client
-        await DeviceStorage.shared.addPairedClient(PairedClient(
-          deviceId: result.iosDeviceId,
-          publicKey: result.userPublicKey,
-          deviceName: result.deviceName,
-        ));
+        await DeviceStorage.shared.addPairedClient(
+          PairedClient(
+            deviceId: result.iosDeviceId,
+            publicKey: result.userPublicKey,
+            deviceName: result.deviceName,
+          ),
+        );
 
-        hlog('Pairing successful with ${result.deviceName ?? result.iosDeviceId}', source: 'Pairing');
+        // NOTE: Keep the "Pairing successful" format stable - tooling that
+        // watches container logs parses it.
+        hlog(
+          'Pairing successful with ${result.deviceName ?? result.iosDeviceId}',
+          source: 'Pairing',
+        );
         yield _state;
       } else {
         _state = PairingState.timeout;
         _errorMessage = 'No device paired within timeout';
-        hlog('Pairing timed out for code: ${formatCodeForDisplay(_currentCode!)}', source: 'Pairing');
+        // NOTE: Keep the "Pairing timed out" format stable - tooling that
+        // watches container logs parses it.
+        hlog(
+          'Pairing timed out for code: ${formatCodeForDisplay(_currentCode!)}',
+          source: 'Pairing',
+        );
         yield _state;
       }
     } catch (e) {
@@ -132,6 +143,18 @@ class PairingService {
       hlog('Pairing error: $e', source: 'Pairing');
       yield _state;
     }
+  }
+
+  /// Prints the pairing code as a prominent stdout banner so headless users
+  /// (reading `docker logs`) can't miss it among the boot output.
+  void _printPairingBanner(String code) {
+    final display = formatCodeForDisplay(code);
+    stdout.writeln('');
+    stdout.writeln('==========================================');
+    stdout.writeln('  PAIRING CODE:  $display');
+    stdout.writeln('  Enter this code in the AFK mobile app');
+    stdout.writeln('==========================================');
+    stdout.writeln('');
   }
 
   /// Cancel the current pairing process
@@ -152,27 +175,28 @@ class PairingService {
     final serverUrl = DeviceStorage.shared.getServerUrl();
     final deviceId = DeviceStorage.shared.getOrCreateDeviceId();
     final publicKey = await CryptoService.shared.getPublicKeyBase64();
-    final hostname = Platform.localHostname;
+    final hostname =
+        Platform.environment['AFK_HOST_NAME'] ?? Platform.localHostname;
 
-    // Build URL with query parameters
-    // URL-encode the public key properly
-    final encodedPubkey = Uri.encodeComponent(publicKey);
-    final encodedName = Uri.encodeComponent(hostname);
-
-    final url = Uri.parse(
-      '$serverUrl/v0/pairing/$code?pubkey=$encodedPubkey&device_id=$deviceId&name=$encodedName'
-    );
+    final url = PairingInvitation(
+      code: code,
+      publicKey: publicKey,
+      deviceId: deviceId,
+      hostname: hostname,
+    ).buildUri(serverUrl);
 
     _httpClient = http.Client();
 
     try {
       // Long-poll with 6 minute timeout (server has 5 min timeout)
-      final response = await _httpClient!.get(url).timeout(
-        const Duration(minutes: 6),
-        onTimeout: () {
-          throw TimeoutException('Pairing timeout');
-        },
-      );
+      final response = await _httpClient!
+          .get(url)
+          .timeout(
+            const Duration(minutes: 6),
+            onTimeout: () {
+              throw TimeoutException('Pairing timeout');
+            },
+          );
 
       if (_cancelled) return null;
 
@@ -184,8 +208,8 @@ class PairingService {
         return null;
       } else {
         final json = jsonDecode(response.body) as Map<String, dynamic>;
-        final error = json['error'] as Map<String, dynamic>?;
-        throw Exception(error?['message'] ?? 'Pairing failed');
+        final error = PairingErrorResponse.fromJson(json);
+        throw Exception(error.message);
       }
     } on TimeoutException {
       return null;

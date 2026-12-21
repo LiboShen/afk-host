@@ -45,14 +45,12 @@ class RemoteDesktopPortal {
 
   // Stream node ID from ScreenCast (needed for absolute positioning)
   int? _streamNodeId;
-  
+
   // Whether we have a valid stream for absolute positioning
   bool get hasStream => _streamNodeId != null;
 
   // Screen size for coordinate conversion
   Size? _screenSize;
-
-
 
   // Request counter for unique request handles
   int _requestCounter = 0;
@@ -83,7 +81,7 @@ class RemoteDesktopPortal {
         name: 'org.freedesktop.DBus',
         path: DBusObjectPath('/org/freedesktop/DBus'),
       );
-      
+
       // Call GetId to verify connection is working
       try {
         await dbusObject.callMethod(
@@ -114,15 +112,18 @@ class RemoteDesktopPortal {
 
       // Now get our unique name for request paths (connection is established)
       final uniqueName = _client!.uniqueName;
-      hlog('D-Bus unique name: "$uniqueName" (length: ${uniqueName.length})', source: 'Portal');
-      
+      hlog(
+        'D-Bus unique name: "$uniqueName" (length: ${uniqueName.length})',
+        source: 'Portal',
+      );
+
       if (uniqueName.isEmpty || uniqueName.length < 2) {
         hlog('D-Bus unique name is invalid, using fallback', source: 'Portal');
         _senderName = 'afk_${DateTime.now().millisecondsSinceEpoch}';
       } else {
         // Remove leading ':' and replace '.' with '_'
         // Unique name format is like ":1.123"
-        _senderName = uniqueName.startsWith(':') 
+        _senderName = uniqueName.startsWith(':')
             ? uniqueName.substring(1).replaceAll('.', '_')
             : uniqueName.replaceAll('.', '_');
       }
@@ -187,16 +188,25 @@ class RemoteDesktopPortal {
       }
 
       // Step 2.5: Select ScreenCast sources (to get stream for absolute positioning)
-      hlog('Selecting screen sources for absolute positioning...', source: 'Portal');
+      hlog(
+        'Selecting screen sources for absolute positioning...',
+        source: 'Portal',
+      );
       final sourcesSelected = await _selectScreenCastSources();
       if (!sourcesSelected) {
-        hlog('ScreenCast sources not selected, will use relative motion', source: 'Portal');
+        hlog(
+          'ScreenCast sources not selected, will use relative motion',
+          source: 'Portal',
+        );
         // Continue anyway - we'll fall back to relative motion
       }
 
       // Step 3: Start the session (shows permission dialog if needed)
       _state = PortalSessionState.starting;
-      hlog('Starting session (may show permission dialog)...', source: 'Portal');
+      hlog(
+        'Starting session (may show permission dialog)...',
+        source: 'Portal',
+      );
       final started = await _startSession();
       if (!started) {
         _state = PortalSessionState.error;
@@ -264,7 +274,9 @@ class RemoteDesktopPortal {
 
   /// Get request path for a token
   DBusObjectPath _getRequestPath(String token) {
-    return DBusObjectPath('/org/freedesktop/portal/desktop/request/$_senderName/$token');
+    return DBusObjectPath(
+      '/org/freedesktop/portal/desktop/request/$_senderName/$token',
+    );
   }
 
   /// Create a new portal session
@@ -274,7 +286,10 @@ class RemoteDesktopPortal {
     final requestPath = _getRequestPath(token);
 
     // Start listening for response before making the call
-    final responseFuture = _waitForResponse(requestPath, timeout: const Duration(seconds: 10));
+    final responseFuture = _waitForResponse(
+      requestPath,
+      timeout: const Duration(seconds: 10),
+    );
 
     try {
       final result = await _portal!.callMethod(
@@ -289,7 +304,10 @@ class RemoteDesktopPortal {
         replySignature: DBusSignature('o'),
       );
 
-      hlog('CreateSession called, request: ${result.values.first.asObjectPath()}', source: 'Portal');
+      hlog(
+        'CreateSession called, request: ${result.values.first.asObjectPath()}',
+        source: 'Portal',
+      );
 
       // Wait for response
       final (response, results) = await responseFuture;
@@ -302,14 +320,24 @@ class RemoteDesktopPortal {
           return true;
         } else {
           // Workaround: construct session handle ourselves if not returned
-          _sessionHandle = DBusObjectPath('/org/freedesktop/portal/desktop/session/$_senderName/$sessionToken');
-          hlog('Session created (constructed): $_sessionHandle', source: 'Portal');
+          _sessionHandle = DBusObjectPath(
+            '/org/freedesktop/portal/desktop/session/$_senderName/$sessionToken',
+          );
+          hlog(
+            'Session created (constructed): $_sessionHandle',
+            source: 'Portal',
+          );
           return true;
         }
       } else if (response == 2) {
         // Timeout - try constructing session handle anyway (workaround for buggy portal)
-        hlog('CreateSession timed out, trying constructed session handle...', source: 'Portal');
-        _sessionHandle = DBusObjectPath('/org/freedesktop/portal/desktop/session/$_senderName/$sessionToken');
+        hlog(
+          'CreateSession timed out, trying constructed session handle...',
+          source: 'Portal',
+        );
+        _sessionHandle = DBusObjectPath(
+          '/org/freedesktop/portal/desktop/session/$_senderName/$sessionToken',
+        );
         return true;
       } else {
         hlog('CreateSession failed with response: $response', source: 'Portal');
@@ -331,7 +359,10 @@ class RemoteDesktopPortal {
     final token = _generateRequestToken();
     final requestPath = _getRequestPath(token);
 
-    final responseFuture = _waitForResponse(requestPath, timeout: const Duration(seconds: 10));
+    final responseFuture = _waitForResponse(
+      requestPath,
+      timeout: const Duration(seconds: 10),
+    );
 
     try {
       // Device types: 1 = keyboard, 2 = pointer, 4 = touchscreen
@@ -375,7 +406,10 @@ class RemoteDesktopPortal {
     final token = _generateRequestToken();
     final requestPath = _getRequestPath(token);
 
-    final responseFuture = _waitForResponse(requestPath, timeout: const Duration(seconds: 30));
+    final responseFuture = _waitForResponse(
+      requestPath,
+      timeout: const Duration(seconds: 30),
+    );
 
     try {
       // Source types: 1 = monitor, 2 = window, 4 = virtual
@@ -398,7 +432,10 @@ class RemoteDesktopPortal {
       final (response, _) = await responseFuture;
 
       if (response == 0 || response == 2) {
-        hlog('ScreenCast sources selected (response: $response)', source: 'Portal');
+        hlog(
+          'ScreenCast sources selected (response: $response)',
+          source: 'Portal',
+        );
         return true;
       } else {
         hlog('SelectSources failed with response: $response', source: 'Portal');
@@ -420,7 +457,10 @@ class RemoteDesktopPortal {
     final token = _generateRequestToken();
     final requestPath = _getRequestPath(token);
 
-    final responseFuture = _waitForResponse(requestPath, timeout: const Duration(seconds: 30));
+    final responseFuture = _waitForResponse(
+      requestPath,
+      timeout: const Duration(seconds: 30),
+    );
 
     try {
       await _portal!.callMethod(
@@ -429,9 +469,7 @@ class RemoteDesktopPortal {
         [
           _sessionHandle!,
           const DBusString(''), // parent_window (empty = no parent)
-          DBusDict.stringVariant({
-            'handle_token': DBusString(token),
-          }),
+          DBusDict.stringVariant({'handle_token': DBusString(token)}),
         ],
         replySignature: DBusSignature('o'),
       );
@@ -450,7 +488,10 @@ class RemoteDesktopPortal {
         return false;
       } else if (response == 2) {
         // Timeout - the portal may have crashed, try anyway
-        hlog('Start timed out, attempting to proceed anyway...', source: 'Portal');
+        hlog(
+          'Start timed out, attempting to proceed anyway...',
+          source: 'Portal',
+        );
         return true;
       } else {
         hlog('Start failed with response: $response', source: 'Portal');
@@ -495,7 +536,10 @@ class RemoteDesktopPortal {
             final width = sizeStruct[0].asInt32();
             final height = sizeStruct[1].asInt32();
             _screenSize = Size(width.toDouble(), height.toDouble());
-            hlog('Stream size: ${_screenSize!.width}x${_screenSize!.height}', source: 'Portal');
+            hlog(
+              'Stream size: ${_screenSize!.width}x${_screenSize!.height}',
+              source: 'Portal',
+            );
           }
         }
       }
@@ -546,12 +590,15 @@ class RemoteDesktopPortal {
           ],
           replySignature: DBusSignature(''),
         );
-        
+
         _lastX = x;
         _lastY = y;
         return true;
       } catch (e) {
-        hlog('NotifyPointerMotionAbsolute failed: $e, falling back to relative', source: 'Portal');
+        hlog(
+          'NotifyPointerMotionAbsolute failed: $e, falling back to relative',
+          source: 'Portal',
+        );
         // Fall through to relative motion
       }
     }
@@ -560,7 +607,7 @@ class RemoteDesktopPortal {
     try {
       final dx = (x - _lastX) * (_screenSize?.width ?? 1920);
       final dy = (y - _lastY) * (_screenSize?.height ?? 1080);
-      
+
       _lastX = x;
       _lastY = y;
 
@@ -621,9 +668,7 @@ class RemoteDesktopPortal {
         'NotifyPointerAxis',
         [
           _sessionHandle!,
-          DBusDict.stringVariant({
-            'finish': DBusBoolean(true),
-          }),
+          DBusDict.stringVariant({'finish': DBusBoolean(true)}),
           DBusDouble(dx),
           DBusDouble(dy),
         ],
@@ -714,8 +759,8 @@ class RemoteDesktopPortal {
 
 // Linux button codes (from linux/input-event-codes.h)
 class LinuxButtonCode {
-  static const int left = 0x110;   // BTN_LEFT (272)
-  static const int right = 0x111;  // BTN_RIGHT (273)
+  static const int left = 0x110; // BTN_LEFT (272)
+  static const int right = 0x111; // BTN_RIGHT (273)
   static const int middle = 0x112; // BTN_MIDDLE (274)
 
   /// Convert button index (0=left, 1=right, 2=middle) to Linux code

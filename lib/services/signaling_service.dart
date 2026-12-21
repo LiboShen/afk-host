@@ -8,12 +8,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:afk_shared/afk_shared.dart' hide authenticateSignalingEnvelope;
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'crypto_service.dart';
 import 'device_storage.dart';
 import 'log_service.dart';
+import 'signaling_envelope_authenticator.dart';
 
 /// Connection state for the central signaling server
 enum SignalingConnectionState {
@@ -28,9 +30,14 @@ abstract class SignalingServiceDelegate {
   void onConnectRequest(String fromDeviceId, Map<String, dynamic> data);
   void onPingRequest(String fromDeviceId);
   void onDisconnectRequest(String fromDeviceId);
-  void onWebRTCAnswer(String sdp);
-  void onICECandidate(String candidate, String? sdpMid, int sdpMLineIndex);
-  void onRenegotiationRequest();
+  void onWebRTCAnswer(String sdp, {String? fromDeviceId});
+  void onICECandidate(
+    String candidate,
+    String? sdpMid,
+    int sdpMLineIndex, {
+    String? fromDeviceId,
+  });
+  void onRenegotiationRequest({String? fromDeviceId});
   void onSignalingStateChanged(SignalingConnectionState state);
 }
 
@@ -94,14 +101,21 @@ class SignalingService {
           _connectionState != SignalingConnectionState.connecting) {
         // Fire-and-forget: we don't await close on stale sockets since errors
         // from them are benign and we don't want to delay the new connection.
-        socket.sink.close();
+        try {
+          socket.sink.close();
+        } catch (_) {}
         return;
       }
 
       // Replace any stale listener/socket before promoting the new one.
-      await _webSocketSubscription?.cancel();
-      _webSocketSubscription = null;
-      _webSocket?.sink.close();
+      await _cleanupSocket();
+      if (epoch != _connectEpoch ||
+          _connectionState != SignalingConnectionState.connecting) {
+        try {
+          await socket.sink.close();
+        } catch (_) {}
+        return;
+      }
 
       _webSocket = socket;
       _webSocketSubscription = socket.stream.listen(
@@ -133,7 +147,9 @@ class SignalingService {
       hlog('Connection failed: $e', source: 'Signaling');
 
       // Fire-and-forget close — errors from a failed socket are benign.
-      socket?.sink.close();
+      try {
+        socket?.sink.close();
+      } catch (_) {}
 
       // A newer connect/disconnect action superseded this attempt.
       if (epoch != _connectEpoch) {
@@ -145,8 +161,8 @@ class SignalingService {
     }
   }
 
-  /// Disconnect from the server
-  void disconnect() {
+  /// Disconnect from the server and wait for its socket resources to close.
+  Future<void> disconnect() async {
     hlog('Disconnecting', source: 'Signaling');
 
     // Invalidate any in-flight connect attempt.
@@ -155,51 +171,61 @@ class SignalingService {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
 
-    _webSocketSubscription?.cancel();
-    _webSocketSubscription = null;
-
-    _webSocket?.sink.close();
-    _webSocket = null;
-
+    // Publish final state synchronously; cleanup has already detached the
+    // socket fields before its first await.
+    final cleanup = _cleanupSocket();
     _setConnectionState(SignalingConnectionState.disconnected);
     _reconnectAttempt = 0;
     _connectedClientDeviceId = null;
+    await cleanup;
   }
 
-  /// Send WebRTC offer to connected client device
-  Future<void> sendWebRTCOffer(String sdp) async {
-    await _sendToServer(type: 'webrtc_offer', payload: {'sdp': sdp});
+  /// Send WebRTC offer to a specific client device.
+  /// Includes ICE servers so client can use the same TURN configuration.
+  Future<void> sendWebRTCOffer(
+    String sdp, {
+    String? to,
+    List<Map<String, dynamic>>? iceServers,
+  }) async {
+    await _sendToServer(
+      type: kSignalingWebrtcOffer,
+      to: to,
+      payload: {kFieldSdp: sdp, kFieldIceServers: ?iceServers},
+    );
   }
 
-  /// Send ICE candidate to connected client device
+  /// Send ICE candidate to a specific client device
   Future<void> sendICECandidate(
     String candidate,
     String? sdpMid,
-    int sdpMLineIndex,
-  ) async {
+    int sdpMLineIndex, {
+    String? to,
+  }) async {
     await _sendToServer(
-      type: 'webrtc_ice_candidate',
+      type: kSignalingWebrtcIceCandidate,
+      to: to,
       payload: {
-        'candidate': candidate,
-        'sdpMid': sdpMid,
-        'sdpMLineIndex': sdpMLineIndex,
+        kFieldCandidate: candidate,
+        kFieldSdpMid: sdpMid,
+        kFieldSdpMLineIndex: sdpMLineIndex,
       },
     );
   }
 
   /// Send connect acknowledgment
   Future<void> sendConnectAck(String toDeviceId) async {
-    final hostname = Platform.localHostname;
+    final hostname =
+        Platform.environment['AFK_HOST_NAME'] ?? Platform.localHostname;
     await _sendToServer(
-      type: 'connect_ack',
+      type: kSignalingConnectAck,
       to: toDeviceId,
-      payload: {'hostname': hostname},
+      payload: {kFieldHostname: hostname},
     );
   }
 
   /// Send pong response
   Future<void> sendPong(String toDeviceId) async {
-    await _sendToServer(type: 'pong', to: toDeviceId, payload: {});
+    await _sendToServer(type: kSignalingPong, to: toDeviceId, payload: {});
   }
 
   /// Send a server-bound message (not peer-to-peer, no signing needed).
@@ -231,9 +257,8 @@ class SignalingService {
     final publicKey = await CryptoService.shared.getPublicKeyBase64();
 
     final message = {
-      'type': 'register',
+      'type': kSignalingRegister,
       'from': deviceId,
-      'userId': deviceId,
       'data': {'deviceType': 'host', 'publicKey': publicKey},
     };
 
@@ -260,7 +285,6 @@ class SignalingService {
       'type': type,
       'from': deviceId,
       'to': target,
-      'userId': deviceId,
       'data': payload,
     };
 
@@ -304,36 +328,16 @@ class SignalingService {
   }
 
   Future<void> _handleEnvelopeMessage(Map<String, dynamic> envelope) async {
-    final payloadString = envelope['payload'] as String?;
-    final signature = envelope['sig'] as String?;
-    final publicKey = envelope['publicKey'] as String?;
-
-    if (payloadString == null || signature == null || publicKey == null) {
-      hlog('Envelope missing required fields', source: 'Signaling');
-      return;
-    }
-
-    // Verify signature (for now, accept all - proper verification needs paired client lookup)
-    // In production, look up client by public key and verify
-    final isValid = await CryptoService.shared.verifyPayload(
-      payloadString,
-      signature,
-      publicKey,
+    final localDeviceId = DeviceStorage.shared.getOrCreateDeviceId();
+    final payload = await authenticateSignalingEnvelope(
+      envelope: envelope,
+      localDeviceId: localDeviceId,
+      findPairedClient: (deviceId) =>
+          DeviceStorage.shared.getPairedClient(byDeviceId: deviceId),
+      verifySignature: CryptoService.shared.verifyPayload,
+      onRejected: (reason) => hlog(reason, source: 'Signaling'),
     );
-
-    if (!isValid) {
-      // For PoC, we'll still process the message but log the verification failure
-      hlog(
-        'Signature verification failed (continuing for PoC)',
-        source: 'Signaling',
-      );
-    }
-
-    Map<String, dynamic>? payload;
-    try {
-      payload = jsonDecode(payloadString) as Map<String, dynamic>;
-    } catch (e) {
-      hlog('Failed to parse envelope payload', source: 'Signaling');
+    if (payload == null) {
       return;
     }
 
@@ -342,44 +346,49 @@ class SignalingService {
     final data = payload['data'] as Map<String, dynamic>? ?? {};
 
     switch (type) {
-      case 'connect':
+      case kSignalingConnect:
         if (fromDevice != null) {
           _connectedClientDeviceId = fromDevice;
           delegate?.onConnectRequest(fromDevice, data);
         }
         break;
 
-      case 'ping':
+      case kSignalingPing:
         if (fromDevice != null) {
           delegate?.onPingRequest(fromDevice);
         }
         break;
 
-      case 'disconnect':
+      case kSignalingDisconnect:
         if (fromDevice != null) {
           delegate?.onDisconnectRequest(fromDevice);
           _connectedClientDeviceId = null;
         }
         break;
 
-      case 'webrtc_answer':
-        final sdp = data['sdp'] as String?;
+      case kSignalingWebrtcAnswer:
+        final sdp = data[kFieldSdp] as String?;
         if (sdp != null) {
-          delegate?.onWebRTCAnswer(sdp);
+          delegate?.onWebRTCAnswer(sdp, fromDeviceId: fromDevice);
         }
         break;
 
-      case 'webrtc_ice_candidate':
-        final candidate = data['candidate'] as String?;
-        final sdpMid = data['sdpMid'] as String?;
-        final sdpMLineIndex = data['sdpMLineIndex'] as int? ?? 0;
+      case kSignalingWebrtcIceCandidate:
+        final candidate = data[kFieldCandidate] as String?;
+        final sdpMid = data[kFieldSdpMid] as String?;
+        final sdpMLineIndex = data[kFieldSdpMLineIndex] as int? ?? 0;
         if (candidate != null) {
-          delegate?.onICECandidate(candidate, sdpMid, sdpMLineIndex);
+          delegate?.onICECandidate(
+            candidate,
+            sdpMid,
+            sdpMLineIndex,
+            fromDeviceId: fromDevice,
+          );
         }
         break;
 
-      case 'webrtc_request_renegotiation':
-        delegate?.onRenegotiationRequest();
+      case kSignalingWebrtcRequestRenegotiation:
+        delegate?.onRenegotiationRequest(fromDeviceId: fromDevice);
         break;
 
       default:
@@ -391,14 +400,14 @@ class SignalingService {
     final type = message['type'] as String?;
 
     switch (type) {
-      case 'error':
+      case kSignalingError:
         final data = message['data'] as Map<String, dynamic>?;
         final code = data?['code'] as String? ?? 'UNKNOWN';
         final errorMessage = data?['message'] as String? ?? 'Unknown error';
         hlog('Server error: $code - $errorMessage', source: 'Signaling');
         break;
 
-      case 'register_ack':
+      case kSignalingRegisterAck:
         break;
 
       default:
@@ -412,16 +421,45 @@ class SignalingService {
       return;
     }
 
-    _webSocketSubscription?.cancel();
-    _webSocketSubscription = null;
-
-    _webSocket?.sink.close();
-    _webSocket = null;
+    unawaited(_cleanupSocket());
 
     _setConnectionState(SignalingConnectionState.disconnected);
     _connectedClientDeviceId = null;
 
     _scheduleReconnect();
+  }
+
+  /// Safely cleans up WebSocket resources, handling any socket errors.
+  Future<void> _cleanupSocket() async {
+    final subscription = _webSocketSubscription;
+    final socket = _webSocket;
+
+    _webSocketSubscription = null;
+    _webSocket = null;
+
+    Future<void>? cancel;
+    Future<void>? close;
+    try {
+      cancel = subscription?.cancel();
+    } catch (_) {
+      // Ignore errors from cancelling a broken subscription.
+    }
+    try {
+      close = socket?.sink.close();
+    } catch (_) {
+      // Ignore errors from closing an already-closed socket.
+    }
+
+    if (cancel != null) {
+      try {
+        await cancel;
+      } catch (_) {}
+    }
+    if (close != null) {
+      try {
+        await close;
+      } catch (_) {}
+    }
   }
 
   void _scheduleReconnect() {

@@ -1,11 +1,15 @@
 /// Cursor monitoring service for tracking system cursor changes.
 /// Receives cursor updates from native code via method channel and
 /// provides callback for sending cursor data via WebRTC data channel.
+/// On Linux X11 sessions, uses X11CursorMonitor.
 library;
 
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+
+import 'linux/linux_platform_helper.dart';
+import 'linux/x11_cursor_monitor.dart';
 import 'log_service.dart';
 
 /// Callback type for cursor change events
@@ -29,6 +33,9 @@ class CursorService {
   // Monitoring state
   bool _isMonitoring = false;
   bool get isMonitoring => _isMonitoring;
+
+  /// Check if X11 cursor monitoring is available on Linux.
+  bool get _useX11CursorMonitor => Platform.isLinux && isX11Session();
 
   /// Set up method channel handler for cursor updates from native code
   void _setupMethodChannel() {
@@ -61,9 +68,25 @@ class CursorService {
       return;
     }
 
-    // Only supported on macOS currently
+    // Use X11 cursor monitor on Linux X11 sessions
+    if (_useX11CursorMonitor) {
+      X11CursorMonitor.shared.onCursorChanged = (cursorData) {
+        onCursorChanged?.call(cursorData);
+      };
+      await X11CursorMonitor.shared.startMonitoring();
+      _isMonitoring = X11CursorMonitor.shared.isMonitoring;
+      if (_isMonitoring) {
+        hlog('Started cursor monitoring (X11)', source: 'Cursor');
+      }
+      return;
+    }
+
+    // macOS uses native method channel
     if (!Platform.isMacOS) {
-      hlog('Cursor monitoring not supported on this platform', source: 'Cursor');
+      hlog(
+        'Cursor monitoring not supported on this platform',
+        source: 'Cursor',
+      );
       return;
     }
 
@@ -82,6 +105,14 @@ class CursorService {
       return;
     }
 
+    // Use X11 cursor monitor on Linux X11 sessions
+    if (_useX11CursorMonitor) {
+      X11CursorMonitor.shared.stopMonitoring();
+      _isMonitoring = false;
+      hlog('Stopped cursor monitoring (X11)', source: 'Cursor');
+      return;
+    }
+
     try {
       await _channel.invokeMethod('stopMonitoring');
       _isMonitoring = false;
@@ -93,6 +124,12 @@ class CursorService {
 
   /// Get current cursor data (one-shot, doesn't require monitoring)
   Future<Map<String, dynamic>?> getCurrentCursor() async {
+    // Use X11 cursor monitor on Linux X11 sessions
+    if (_useX11CursorMonitor) {
+      final cursor = await X11CursorMonitor.shared.getCurrentCursor();
+      return cursor?.toMap();
+    }
+
     if (!Platform.isMacOS) {
       return null;
     }

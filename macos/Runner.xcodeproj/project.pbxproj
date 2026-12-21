@@ -31,13 +31,17 @@
 		A1B2C3D4E5F60001ABCD1234 /* InputInjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60002ABCD1234 /* InputInjection.swift */; };
 		A1B2C3D4E5F60003ABCD1234 /* WindowManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60004ABCD1234 /* WindowManager.swift */; };
 		A1B2C3D4E5F60005ABCD1234 /* CursorMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60006ABCD1234 /* CursorMonitor.swift */; };
+		A1B2C3D4E5F60021ABCD1234 /* TerminalWindowGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60022ABCD1234 /* TerminalWindowGeometry.swift */; };
 		A1B2C3D4E5F60007ABCD1234 /* ScreenCapturerSwizzle.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60008ABCD1234 /* ScreenCapturerSwizzle.m */; };
 		A1B2C3D4E5F6000AABCD1234 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000BABCD1234 /* AppState.swift */; };
 		A1B2C3D4E5F6000CABCD1234 /* MenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000DABCD1234 /* MenuBarView.swift */; };
 		A1B2C3D4E5F6000EABCD1234 /* DisplayWake.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000FABCD1234 /* DisplayWake.swift */; };
 		A1B2C3D4E5F60010ABCD1234 /* LaunchAtLogin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60011ABCD1234 /* LaunchAtLogin.swift */; };
 		A1B2C3D4E5F60012ABCD1234 /* PermissionsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60013ABCD1234 /* PermissionsPlugin.swift */; };
+		A1B2C3D4E5F60014ABCD1234 /* SystemAudioDevice.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60016ABCD1234 /* SystemAudioDevice.m */; };
+		A1B2C3D4E5F60015ABCD1234 /* PeerConnectionFactorySwizzle.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60018ABCD1234 /* PeerConnectionFactorySwizzle.m */; };
 		F0DFFB0BE57F7EDC53F499F2 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 99A6035CB6EF7EC51BF25F83 /* Pods_Runner.framework */; };
+		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -85,8 +89,14 @@
 		A1B2C3D4E5F60002ABCD1234 /* InputInjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputInjection.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60004ABCD1234 /* WindowManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowManager.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60006ABCD1234 /* CursorMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CursorMonitor.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60022ABCD1234 /* TerminalWindowGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWindowGeometry.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60008ABCD1234 /* ScreenCapturerSwizzle.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ScreenCapturerSwizzle.m; sourceTree = "<group>"; };
 		A1B2C3D4E5F60009ABCD1234 /* ScreenCapturerSwizzle.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ScreenCapturerSwizzle.h; sourceTree = "<group>"; };
+		A1B2C3D4E5F60016ABCD1234 /* SystemAudioDevice.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SystemAudioDevice.m; sourceTree = "<group>"; };
+		A1B2C3D4E5F60017ABCD1234 /* SystemAudioDevice.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SystemAudioDevice.h; sourceTree = "<group>"; };
+		A1B2C3D4E5F60018ABCD1234 /* PeerConnectionFactorySwizzle.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = PeerConnectionFactorySwizzle.m; sourceTree = "<group>"; };
+		A1B2C3D4E5F60019ABCD1234 /* PeerConnectionFactorySwizzle.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PeerConnectionFactorySwizzle.h; sourceTree = "<group>"; };
+		A1B2C3D4E5F6001AABCD1234 /* RTCAudioDeviceShim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RTCAudioDeviceShim.h; sourceTree = "<group>"; };
 		A1B2C3D4E5F6000BABCD1234 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6000DABCD1234 /* MenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarView.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6000FABCD1234 /* DisplayWake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayWake.swift; sourceTree = "<group>"; };
@@ -107,6 +117,7 @@
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
 		99A6035CB6EF7EC51BF25F83 /* Pods_Runner.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Runner.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -122,6 +133,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */,
 				F0DFFB0BE57F7EDC53F499F2 /* Pods_Runner.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -197,6 +209,7 @@
 		33CEB47122A05771004F2AC0 /* Flutter */ = {
 			isa = PBXGroup;
 			children = (
+				78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */,
 				335BBD1A22A9A15E00E9071D /* GeneratedPluginRegistrant.swift */,
 				33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */,
 				33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */,
@@ -212,8 +225,14 @@
 				A1B2C3D4E5F60002ABCD1234 /* InputInjection.swift */,
 				A1B2C3D4E5F60004ABCD1234 /* WindowManager.swift */,
 				A1B2C3D4E5F60006ABCD1234 /* CursorMonitor.swift */,
+				A1B2C3D4E5F60022ABCD1234 /* TerminalWindowGeometry.swift */,
 				A1B2C3D4E5F60009ABCD1234 /* ScreenCapturerSwizzle.h */,
 				A1B2C3D4E5F60008ABCD1234 /* ScreenCapturerSwizzle.m */,
+				A1B2C3D4E5F6001AABCD1234 /* RTCAudioDeviceShim.h */,
+				A1B2C3D4E5F60017ABCD1234 /* SystemAudioDevice.h */,
+				A1B2C3D4E5F60016ABCD1234 /* SystemAudioDevice.m */,
+				A1B2C3D4E5F60019ABCD1234 /* PeerConnectionFactorySwizzle.h */,
+				A1B2C3D4E5F60018ABCD1234 /* PeerConnectionFactorySwizzle.m */,
 				A1B2C3D4E5F6000BABCD1234 /* AppState.swift */,
 				A1B2C3D4E5F6000DABCD1234 /* MenuBarView.swift */,
 				A1B2C3D4E5F6000FABCD1234 /* DisplayWake.swift */,
@@ -260,6 +279,9 @@
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
 		33CC10EC2044A3C60003C045 /* Runner */ = {
+			packageProductDependencies = (
+				78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */,
+			);
 			isa = PBXNativeTarget;
 			buildConfigurationList = 33CC10FB2044A3C60003C045 /* Build configuration list for PBXNativeTarget "Runner" */;
 			buildPhases = (
@@ -270,7 +292,6 @@
 				33CC110E2044A8840003C045 /* Bundle Framework */,
 				3399D490228B24CF009A79C7 /* ShellScript */,
 				8A56D9477A72DF3D32ACB87F /* [CP] Embed Pods Frameworks */,
-				A1B2C3D4E5F60000AFKCLI01 /* Bundle CLI */,
 			);
 			buildRules = (
 			);
@@ -286,6 +307,9 @@
 
 /* Begin PBXProject section */
 		33CC10E52044A3C60003C045 /* Project object */ = {
+			packageReferences = (
+				781AD8BC2B33823900A9FFBB /* XCLocalSwiftPackageReference "Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage" */,
+			);
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
@@ -452,25 +476,6 @@
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 			showEnvVarsInLog = 0;
 		};
-		A1B2C3D4E5F60000AFKCLI01 /* Bundle CLI */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			name = "Bundle CLI";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "# Copy the AFK CLI into the app bundle Resources.\nCLI_SRC=\"${PROJECT_DIR}/../cli\"\nCLI_DST=\"${BUILT_PRODUCTS_DIR}/${PRODUCT_NAME}.app/Contents/Resources/cli\"\n\nif [ -d \"$CLI_SRC\" ]; then\n  rm -rf \"$CLI_DST\"\n  mkdir -p \"$CLI_DST/src\"\n  cp \"$CLI_SRC/afk\" \"$CLI_DST/afk\"\n  cp \"$CLI_SRC/package.json\" \"$CLI_DST/package.json\"\n  cp \"$CLI_SRC/src/\"*.ts \"$CLI_DST/src/\"\n  chmod +x \"$CLI_DST/afk\"\n  # Stamp the socket namespace so bundled CLI matches its host\n  echo \"$PRODUCT_BUNDLE_IDENTIFIER\" > \"$CLI_DST/.socket-namespace\"\n  echo \"Bundled AFK CLI into $CLI_DST (namespace: $PRODUCT_BUNDLE_IDENTIFIER)\"\nelse\n  echo \"warning: CLI source not found at $CLI_SRC — skipping bundle\"\nfi\n";
-		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -491,7 +496,10 @@
 				A1B2C3D4E5F60001ABCD1234 /* InputInjection.swift in Sources */,
 				A1B2C3D4E5F60003ABCD1234 /* WindowManager.swift in Sources */,
 				A1B2C3D4E5F60005ABCD1234 /* CursorMonitor.swift in Sources */,
+				A1B2C3D4E5F60021ABCD1234 /* TerminalWindowGeometry.swift in Sources */,
 				A1B2C3D4E5F60007ABCD1234 /* ScreenCapturerSwizzle.m in Sources */,
+				A1B2C3D4E5F60014ABCD1234 /* SystemAudioDevice.m in Sources */,
+				A1B2C3D4E5F60015ABCD1234 /* PeerConnectionFactorySwizzle.m in Sources */,
 				A1B2C3D4E5F6000AABCD1234 /* AppState.swift in Sources */,
 				A1B2C3D4E5F6000CABCD1234 /* MenuBarView.swift in Sources */,
 				A1B2C3D4E5F6000EABCD1234 /* DisplayWake.swift in Sources */,
@@ -638,6 +646,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Profile;
@@ -770,6 +779,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 			};
@@ -790,6 +800,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
@@ -854,6 +865,18 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+/* Begin XCLocalSwiftPackageReference section */
+		781AD8BC2B33823900A9FFBB /* XCLocalSwiftPackageReference "Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage;
+		};
+/* End XCLocalSwiftPackageReference section */
+/* Begin XCSwiftPackageProductDependency section */
+		78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FlutterGeneratedPluginSwiftPackage;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 33CC10E52044A3C60003C045 /* Project object */;
 }

@@ -12,3 +12,6 @@ PRODUCT_BUNDLE_IDENTIFIER = app.afkdev.macos
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 app.afkdev. All rights reserved.
+
+// Optional development signing overrides; otherwise use local ad hoc signing.
+#include? "Local.xcconfig"

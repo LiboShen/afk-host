@@ -26,7 +26,8 @@ class LaunchAtLoginPlugin: NSObject, FlutterPlugin {
 
         case "setEnabled":
             guard let args = call.arguments as? [String: Any],
-                  let enabled = args["enabled"] as? Bool else {
+                  let enabled = args["enabled"] as? Bool
+            else {
                 result(FlutterError(code: "INVALID_ARGS", message: "Expected 'enabled' bool", details: nil))
                 return
             }
@@ -47,10 +48,10 @@ class LaunchAtLoginPlugin: NSObject, FlutterPlugin {
 
     private func isLaunchAtLoginEnabled() -> Bool {
         if #available(macOS 13.0, *) {
-            return SMAppService.mainApp.status == .enabled
+            SMAppService.mainApp.status == .enabled
         } else {
             // Not supported on older macOS versions
-            return false
+            false
         }
     }
 

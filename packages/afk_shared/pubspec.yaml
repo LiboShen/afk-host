@@ -1,0 +1,13 @@
+name: afk_shared
+description: "Shared protocol DTOs, codecs, and crypto for AFK remote desktop."
+version: 0.2.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  cryptography: ^2.9.0
+
+dev_dependencies:
+  test: ^1.24.0

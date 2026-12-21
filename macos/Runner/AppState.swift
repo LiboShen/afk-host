@@ -25,14 +25,17 @@ class AppState: ObservableObject {
     @Published var statusMessage = "Initializing..."
     @Published var errorMessage: String?
 
+    /// Terminal sessions the host currently owns. Display state only — Dart
+    /// answers the close and quit questions from its own manager, so a stale
+    /// count here can never cost anyone a session.
+    @Published var terminalSessionCount = 0
+
     // MARK: - Flutter Communication
 
     weak var flutterViewController: FlutterViewController?
     private var methodChannel: FlutterMethodChannel?
 
-    private init() {
-        refreshCliStatus()
-    }
+    private init() {}
 
     func setupMethodChannel(with messenger: FlutterBinaryMessenger) {
         methodChannel = FlutterMethodChannel(
@@ -52,6 +55,17 @@ class AppState: ObservableObject {
         case "updateState":
             handleUpdateState(call.arguments, result: result)
 
+        case "updateTerminalSessionCount":
+            handleUpdateTerminalSessionCount(call.arguments, result: result)
+
+        case "showWindowForPrompt":
+            withMainWindow { $0.showForPrompt() }
+            result(nil)
+
+        case "restoreWindowAfterPrompt":
+            withMainWindow { $0.restoreAfterPrompt() }
+            result(nil)
+
         case "notifyPairingComplete":
             handlePairingComplete(call.arguments, result: result)
 
@@ -63,16 +77,6 @@ class AppState: ObservableObject {
             hideMainWindow()
             result(nil)
 
-        case "isCliInstalled":
-            refreshCliStatus()
-            result(isCliInstalled)
-
-        case "installCLI":
-            result(installCLI())
-
-        case "uninstallCLI":
-            result(uninstallCLI())
-
         default:
             result(FlutterMethodNotImplemented)
         }
@@ -80,20 +84,20 @@ class AppState: ObservableObject {
 
     // MARK: - Window Control
 
-    private func showMainWindow() {
+    private func withMainWindow(_ body: @escaping (MainFlutterWindow) -> Void) {
         DispatchQueue.main.async {
             if let window = NSApp.windows.first(where: { $0 is MainFlutterWindow }) as? MainFlutterWindow {
-                window.showWindow()
+                body(window)
             }
         }
     }
 
+    private func showMainWindow() {
+        withMainWindow { $0.showWindow() }
+    }
+
     private func hideMainWindow() {
-        DispatchQueue.main.async {
-            if let window = NSApp.windows.first(where: { $0 is MainFlutterWindow }) as? MainFlutterWindow {
-                window.orderOut(nil)
-            }
-        }
+        withMainWindow { $0.hideWindow() }
     }
 
     private func handleUpdateState(_ arguments: Any?, result: FlutterResult) {
@@ -106,28 +110,41 @@ class AppState: ObservableObject {
             guard let self else { return }
 
             if let isConnected = args["isConnectedToServer"] as? Bool {
-                self.isConnectedToServer = isConnected
+                isConnectedToServer = isConnected
             }
             if let streaming = args["isStreaming"] as? Bool {
-                self.isStreaming = streaming
+                isStreaming = streaming
             }
             if let clientCount = args["connectedClientCount"] as? Int {
-                self.connectedClientCount = clientCount
+                connectedClientCount = clientCount
             }
             if let pairedCount = args["pairedDeviceCount"] as? Int {
-                self.pairedDeviceCount = pairedCount
+                pairedDeviceCount = pairedCount
             }
             if let names = args["pairedDeviceNames"] as? [String] {
-                self.pairedDeviceNames = names
+                pairedDeviceNames = names
             }
             if let status = args["statusMessage"] as? String {
-                self.statusMessage = status
+                statusMessage = status
             }
             if let error = args["errorMessage"] as? String {
-                self.errorMessage = error.isEmpty ? nil : error
+                errorMessage = error.isEmpty ? nil : error
             } else {
-                self.errorMessage = nil
+                errorMessage = nil
             }
+        }
+
+        result(nil)
+    }
+
+    private func handleUpdateTerminalSessionCount(_ arguments: Any?, result: FlutterResult) {
+        guard let args = arguments as? [String: Any], let count = args["count"] as? Int else {
+            result(FlutterError(code: "INVALID_ARGS", message: "Expected count", details: nil))
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            self?.terminalSessionCount = count
         }
 
         result(nil)
@@ -141,127 +158,30 @@ class AppState: ObservableObject {
         result(nil)
     }
 
-    // MARK: - CLI Installation
-
-    /// Whether the `afk` CLI is already installed in PATH.
-    @Published var isCliInstalled = false
-
-    /// Show setup hint after a fresh CLI install.
-    @Published var showCliSetupHint = false
-
-    private let cliInstallPath = "/usr/local/bin/afk"
-
-    /// Check if the CLI symlink exists and points to our bundled CLI.
-    func refreshCliStatus() {
-        let fm = FileManager.default
-        isCliInstalled = fm.fileExists(atPath: cliInstallPath)
-    }
-
-    /// Path to the bundled CLI launcher inside the app bundle.
-    private var bundledCliPath: String? {
-        guard let resourcePath = Bundle.main.resourcePath else { return nil }
-        let path = resourcePath + "/cli/afk"
-        return FileManager.default.fileExists(atPath: path) ? path : nil
-    }
-
-    /// Install the `afk` CLI by symlinking /usr/local/bin/afk → bundled CLI.
-    /// Returns a result dictionary with success status and error details if failed.
-    func installCLI() -> [String: Any] {
-        guard let source = bundledCliPath else {
-            return [
-                "success": false,
-                "error": "CLI not found in app bundle",
-                "errorType": "not_found"
-            ]
-        }
-
-        let fm = FileManager.default
-        let destination = cliInstallPath
-        let destDir = (destination as NSString).deletingLastPathComponent
-        let command = "sudo ln -sf '\(source)' '\(destination)'"
-
-        do {
-            if !fm.fileExists(atPath: destDir) {
-                try fm.createDirectory(atPath: destDir, withIntermediateDirectories: true)
-            }
-            // Remove existing symlink/file first
-            if fm.fileExists(atPath: destination) || (try? fm.attributesOfItem(atPath: destination)) != nil {
-                try fm.removeItem(atPath: destination)
-            }
-            try fm.createSymbolicLink(atPath: destination, withDestinationPath: source)
-            DispatchQueue.main.async { [weak self] in
-                self?.isCliInstalled = true
-                self?.showCliSetupHint = true
-                self?.errorMessage = nil
-            }
-            return ["success": true]
-        } catch let error as NSError {
-            NSLog("[AFK] CLI install failed: \(error)")
-            let isPermissionError = error.domain == NSCocoaErrorDomain &&
-                (error.code == NSFileWriteNoPermissionError || error.code == NSFileNoSuchFileError)
-            
-            DispatchQueue.main.async { [weak self] in
-                self?.errorMessage = error.localizedDescription
-            }
-            
-            return [
-                "success": false,
-                "error": error.localizedDescription,
-                "errorType": isPermissionError ? "permission" : "unknown",
-                "command": command
-            ]
-        }
-    }
-
-    /// Remove the `afk` CLI symlink from /usr/local/bin.
-    /// Returns a result dictionary with success status and error details if failed.
-    func uninstallCLI() -> [String: Any] {
-        let fm = FileManager.default
-        let destination = cliInstallPath
-        let command = "sudo rm '\(destination)'"
-
-        do {
-            if fm.fileExists(atPath: destination) || (try? fm.attributesOfItem(atPath: destination)) != nil {
-                try fm.removeItem(atPath: destination)
-            }
-            DispatchQueue.main.async { [weak self] in
-                self?.isCliInstalled = false
-                self?.showCliSetupHint = false
-                self?.errorMessage = nil
-            }
-            return ["success": true]
-        } catch let error as NSError {
-            NSLog("[AFK] CLI uninstall failed: \(error)")
-            let isPermissionError = error.domain == NSCocoaErrorDomain &&
-                (error.code == NSFileWriteNoPermissionError || error.code == NSFileNoSuchFileError)
-            
-            DispatchQueue.main.async { [weak self] in
-                self?.errorMessage = error.localizedDescription
-            }
-            
-            return [
-                "success": false,
-                "error": error.localizedDescription,
-                "errorType": isPermissionError ? "permission" : "unknown",
-                "command": command
-            ]
-        }
-    }
-
     // MARK: - Actions (Native -> Flutter)
 
+    /// Every menu bar route opens the same workspace window; only the
+    /// destination inside it differs. Pairing lives in Settings › General, so
+    /// it opens Settings rather than a panel of its own. Onboarding is the one
+    /// exception, and it arrives through `showMainWindow` without a mode.
     func showPairingWindow() {
         methodChannel?.invokeMethod("showPairing", arguments: nil)
-        showFlutterWindow()
+        showWorkspaceWindow()
     }
 
     func showSettingsWindow() {
         methodChannel?.invokeMethod("showSettings", arguments: nil)
-        showFlutterWindow()
+        showWorkspaceWindow()
     }
 
-    private func showFlutterWindow() {
+    func showTerminalWindow() {
+        methodChannel?.invokeMethod("showTerminal", arguments: nil)
+        showWorkspaceWindow()
+    }
+
+    private func showWorkspaceWindow() {
         if let window = NSApp.windows.first(where: { $0 is MainFlutterWindow }) as? MainFlutterWindow {
+            window.setWorkspaceMode(true)
             window.showWindow()
         } else if let window = NSApp.windows.first {
             window.makeKeyAndOrderFront(nil)
@@ -270,9 +190,72 @@ class AppState: ObservableObject {
     }
 
     func requestQuit() {
-        methodChannel?.invokeMethod("quit", arguments: nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            NSApplication.shared.terminate(nil)
+        NSApplication.shared.terminate(nil)
+    }
+
+    // MARK: - Lifecycle Questions
+
+    /// Ask Dart whether the window may hide. Closing detaches a viewer and
+    /// leaves sessions running, which the first close explains before doing.
+    ///
+    /// Anything other than an explicit `false` hides the window, so a host
+    /// that cannot answer behaves the way it did before there were prompts.
+    func confirmWindowClose(_ completion: @escaping (Bool) -> Void) {
+        guard let methodChannel else {
+            completion(true)
+            return
+        }
+        methodChannel.invokeMethod("confirmWindowClose", arguments: nil) { reply in
+            completion(reply as? Bool ?? true)
+        }
+    }
+
+    // MARK: - Termination
+
+    /// Whether a quit is already being asked about or carried out.
+    private var isTerminating = false
+
+    /// Give Dart ownership of graceful shutdown and let the process exit once
+    /// it has closed sessions, media, and sockets.
+    ///
+    /// Every route to quitting funnels here through
+    /// `applicationShouldTerminate` — the status item, the Dock, and the ⌘Q
+    /// app menu that is on screen whenever the window is open.
+    ///
+    /// Quit is the one action that ends every terminal session, so Dart is
+    /// asked first and nothing is torn down until the user has confirmed.
+    func beginTermination() -> NSApplication.TerminateReply {
+        if isTerminating { return .terminateLater }
+        guard let methodChannel else { return .terminateNow }
+        isTerminating = true
+
+        methodChannel.invokeMethod("confirmQuit", arguments: nil) { [weak self] reply in
+            if let confirmed = reply as? Bool, !confirmed {
+                // Cancelled: nothing has been shut down, and a later Quit must
+                // be able to ask again.
+                self?.isTerminating = false
+                NSApp.reply(toApplicationShouldTerminate: false)
+                return
+            }
+            self?.shutdownGracefully(over: methodChannel)
+        }
+
+        return .terminateLater
+    }
+
+    /// Deliberately timed from here rather than from the start of Quit: the
+    /// deadline is on Dart's teardown, not on the user's decision.
+    private func shutdownGracefully(over methodChannel: FlutterMethodChannel) {
+        // Keep a timeout so a broken platform channel can never make Quit hang
+        // indefinitely.
+        let fallback = DispatchWorkItem {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: fallback)
+
+        methodChannel.invokeMethod("quit", arguments: nil) { _ in
+            fallback.cancel()
+            NSApp.reply(toApplicationShouldTerminate: true)
         }
     }
 }

@@ -1,0 +1,17 @@
+# Native terminal-state adapters shared by the AFK host and client.
+name: afk_terminal
+description: "Native terminal-state adapters for AFK terminal recovery."
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  afk_shared:
+    path: ../afk_shared
+  libghostty: ^0.0.12
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

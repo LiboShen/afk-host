@@ -24,7 +24,7 @@ class LinuxInputHandler {
   // Prevent concurrent initialization attempts
   bool _initializing = false;
   Completer<bool>? _initCompleter;
-  
+
   // Track failed attempts to avoid hammering the portal
   int _failedAttempts = 0;
   DateTime? _lastAttempt;
@@ -47,7 +47,10 @@ class LinuxInputHandler {
     if (_failedAttempts >= _maxFailedAttempts) {
       final now = DateTime.now();
       if (_lastAttempt != null && now.difference(_lastAttempt!) < _retryDelay) {
-        hlog('Too many failed attempts, waiting before retry...', source: 'LinuxInput');
+        hlog(
+          'Too many failed attempts, waiting before retry...',
+          source: 'LinuxInput',
+        );
         return false;
       }
       // Reset after delay
@@ -56,7 +59,10 @@ class LinuxInputHandler {
 
     // If already initializing, wait for that to complete
     if (_initializing && _initCompleter != null) {
-      hlog('Initialization already in progress, waiting...', source: 'LinuxInput');
+      hlog(
+        'Initialization already in progress, waiting...',
+        source: 'LinuxInput',
+      );
       return await _initCompleter!.future;
     }
 
@@ -74,9 +80,12 @@ class LinuxInputHandler {
         hlog('Linux input handler initialized', source: 'LinuxInput');
       } else {
         _failedAttempts++;
-        hlog('Failed to initialize Linux input handler (attempt $_failedAttempts/$_maxFailedAttempts)', source: 'LinuxInput');
+        hlog(
+          'Failed to initialize Linux input handler (attempt $_failedAttempts/$_maxFailedAttempts)',
+          source: 'LinuxInput',
+        );
       }
-      
+
       _initCompleter!.complete(success);
       return success;
     } catch (e) {

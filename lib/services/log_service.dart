@@ -18,17 +18,20 @@ class LogService {
 
   LogService._();
 
+  /// The current log file, or null when file logging is unavailable.
+  String? get logFilePath => _logFile?.path;
+
   Future<void> initialize() async {
     if (_initialized) return;
 
     try {
       final appSupport = await getApplicationSupportDirectory();
       final logDir = Directory('${appSupport.path}/AFK Host');
-      
+
       if (!await logDir.exists()) {
         await logDir.create(recursive: true);
       }
-      
+
       _logFile = File('${logDir.path}/$_logFileName');
       _initialized = true;
     } catch (e) {

@@ -14,6 +14,7 @@ Migrated from native Swift to Flutter for cross-platform support. Feature parity
 - **Permissions onboarding** - Guided setup for Screen Recording and Accessibility permissions on first launch
 
 ### Fixed
+- Host Ed25519 identity keys now migrate from preferences to OS-backed storage (or an owner-only persistent file in the headless container) without changing paired identity
 - Slow reconnection on app resume (background/foreground, lock/unlock)
 - Session state machine getting stuck on reconnect
 - Crash from concurrent screen capture calls

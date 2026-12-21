@@ -55,7 +55,7 @@ class PermissionsPlugin: NSObject, FlutterPlugin {
 
     private func checkScreenRecordingPermission() -> Bool {
         // CGPreflightScreenCaptureAccess returns true if we have permission
-        return CGPreflightScreenCaptureAccess()
+        CGPreflightScreenCaptureAccess()
     }
 
     private func requestScreenRecordingPermission() {
@@ -95,7 +95,7 @@ class PermissionsPlugin: NSObject, FlutterPlugin {
     // MARK: - Accessibility
 
     private func checkAccessibilityPermission() -> Bool {
-        return AXIsProcessTrusted()
+        AXIsProcessTrusted()
     }
 
     private func requestAccessibilityPermission() {

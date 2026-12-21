@@ -34,9 +34,9 @@ class PairedClient {
   }
 
   Map<String, dynamic> toJson() => {
-        'deviceId': deviceId,
-        'publicKey': publicKey,
-        'deviceName': deviceName,
-        'pairedAt': pairedAt.toIso8601String(),
-      };
+    'deviceId': deviceId,
+    'publicKey': publicKey,
+    'deviceName': deviceName,
+    'pairedAt': pairedAt.toIso8601String(),
+  };
 }

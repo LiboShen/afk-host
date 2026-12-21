@@ -1,3 +1,17 @@
+# Local configuration, signing material and developer notes
+.env
+.env.*
+!.env.example
+Local.xcconfig
+pubspec_overrides.yaml
+*.p8
+*.p12
+*.pfx
+*.key
+*.mobileprovision
+*.provisionprofile
+.pi/
+
 # Wrangler (Cloudflare) cache
 .wrangler/
 
@@ -36,6 +50,7 @@ migrate_working_dir/
 /build/
 /dist/
 /coverage/
+node_modules/
 
 # Symbolication related
 app.*.symbols

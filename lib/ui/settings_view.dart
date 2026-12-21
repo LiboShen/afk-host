@@ -1,17 +1,23 @@
-/// Settings view for AFK Host.
-/// Sidebar layout with General, Support, About sections.
+/// Settings for AFK Host, shown as a destination inside the main window.
+///
+/// Sections are switched by a horizontal strip rather than a rail of their
+/// own: the window already has a sidebar, and a second navigation column
+/// would not fit beside it at the terminal's minimum width.
 /// Pairing is inline within the General section.
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../theme/app_theme.dart';
+import 'pressable.dart';
 import '../services/auto_update_service.dart';
 import '../services/device_storage.dart';
+import '../services/display_wake_service.dart';
+import '../services/host_lifecycle.dart';
 import '../services/launch_at_login_service.dart';
 import '../services/log_service.dart';
 import '../services/pairing_service.dart';
@@ -32,25 +38,35 @@ class SettingsView extends StatefulWidget {
 
 class _SettingsViewState extends State<SettingsView> {
   int _selectedIndex = 0;
-  final _sections = const ['General', 'CLI', 'Support', 'About'];
+  final _sections = const ['General', 'Support', 'About'];
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        // Sidebar
-        _Sidebar(
-          sections: _sections,
-          selectedIndex: _selectedIndex,
-          onSelect: (i) => setState(() => _selectedIndex = i),
-        ),
-        // Divider
-        Container(width: 1, color: AppColors.separator),
-        // Content
-        Expanded(
-          child: _buildContent(),
-        ),
-      ],
+    // Own Material surface: this now renders inside the window shell's black
+    // terminal background rather than the app's Scaffold.
+    return Material(
+      color: AppColors.background,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SectionTabs(
+            sections: _sections,
+            selectedIndex: _selectedIndex,
+            onSelect: (i) => setState(() => _selectedIndex = i),
+          ),
+          // Settings is prose and forms, so it stops widening well before the
+          // terminal does. Cap it and centre it rather than stretching rows
+          // across a full-screen window.
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 720),
+                child: _buildContent(),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -62,10 +78,8 @@ class _SettingsViewState extends State<SettingsView> {
           onPairingSuccess: widget.onPairingSuccess,
         );
       case 1:
-        return const _CliSection();
-      case 2:
         return const _SupportSection();
-      case 3:
+      case 2:
         return const _AboutSection();
       default:
         return const SizedBox.shrink();
@@ -74,15 +88,15 @@ class _SettingsViewState extends State<SettingsView> {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Sidebar
+// Section tabs
 // ─────────────────────────────────────────────────────────────
 
-class _Sidebar extends StatelessWidget {
+class _SectionTabs extends StatelessWidget {
   final List<String> sections;
   final int selectedIndex;
   final ValueChanged<int> onSelect;
 
-  const _Sidebar({
+  const _SectionTabs({
     required this.sections,
     required this.selectedIndex,
     required this.onSelect,
@@ -91,41 +105,50 @@ class _Sidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 160,
-      padding: const EdgeInsets.fromLTRB(12, 48, 12, 12), // Top padding for title bar
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (var i = 0; i < sections.length; i++)
-            _SidebarItem(
-              label: sections[i],
-              icon: _iconFor(i),
-              isSelected: i == selectedIndex,
-              onTap: () => onSelect(i),
-            ),
-        ],
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: AppColors.separator)),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      // Section labels plus the sidebar can overrun the window's minimum
+      // width, so the strip scrolls instead of clipping a section out of reach.
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < sections.length; i++)
+              _SectionTab(
+                label: sections[i],
+                icon: _iconFor(i),
+                isSelected: i == selectedIndex,
+                onTap: () => onSelect(i),
+              ),
+          ],
+        ),
       ),
     );
   }
 
   IconData _iconFor(int index) {
     switch (index) {
-      case 0: return Icons.devices;
-      case 1: return Icons.terminal;
-      case 2: return Icons.build_outlined;
-      case 3: return Icons.info_outline;
-      default: return Icons.circle;
+      case 0:
+        return Icons.devices;
+      case 1:
+        return Icons.build_outlined;
+      case 2:
+        return Icons.info_outline;
+      default:
+        return Icons.circle;
     }
   }
 }
 
-class _SidebarItem extends StatelessWidget {
+class _SectionTab extends StatefulWidget {
   final String label;
   final IconData icon;
   final bool isSelected;
   final VoidCallback onTap;
 
-  const _SidebarItem({
+  const _SectionTab({
     required this.label,
     required this.icon,
     required this.isSelected,
@@ -133,33 +156,56 @@ class _SidebarItem extends StatelessWidget {
   });
 
   @override
+  State<_SectionTab> createState() => _SectionTabState();
+}
+
+class _SectionTabState extends State<_SectionTab> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        margin: const EdgeInsets.only(bottom: 2),
-        decoration: BoxDecoration(
-          color: isSelected ? AppColors.accent.withValues(alpha: 0.15) : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              icon,
-              size: 16,
-              color: isSelected ? AppColors.accent : AppColors.textSecondary,
+    final selected = widget.isSelected;
+    return Semantics(
+      selected: selected,
+      child: Pressable(
+        onPressed: widget.onTap,
+        semanticLabel: widget.label,
+        onHoverChanged: (value) => setState(() => _hovered = value),
+        onFocusChanged: (value) => setState(() => _focused = value),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          margin: const EdgeInsets.only(right: 2),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppColors.accent.withValues(alpha: 0.15)
+                : (_hovered ? AppColors.separator : null),
+            border: Border.all(
+              color: _focused ? AppColors.accent : Colors.transparent,
             ),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                color: isSelected ? AppColors.textPrimary : AppColors.textSecondary,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                widget.icon,
+                size: 14,
+                color: selected ? AppColors.accent : AppColors.textSecondary,
               ),
-            ),
-          ],
+              const SizedBox(width: 6),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 13,
+                  // Weight and fill both carry selection, never colour alone.
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected
+                      ? AppColors.textPrimary
+                      : AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -190,17 +236,24 @@ class _GeneralSectionState extends State<_GeneralSection> {
   bool _launchAtLoginSupported = false;
   bool _launchAtLogin = false;
   bool _responsiveStreaming = false;
+  bool _audioStreaming = false;
+  bool _closeNotice = true;
 
   @override
   void initState() {
     super.initState();
     _loadLaunchAtLoginState();
     _loadStreamQuality();
+    _loadAudioStreaming();
+    DeviceStorage.shared.audioStreamingEnabled.addListener(_loadAudioStreaming);
+    _loadCloseNotice();
   }
 
   Future<void> _loadLaunchAtLoginState() async {
     final supported = await LaunchAtLoginService.shared.isSupported();
-    final enabled = supported ? await LaunchAtLoginService.shared.isEnabled() : false;
+    final enabled = supported
+        ? await LaunchAtLoginService.shared.isEnabled()
+        : false;
     if (mounted) {
       setState(() {
         _launchAtLoginSupported = supported;
@@ -227,8 +280,61 @@ class _GeneralSectionState extends State<_GeneralSection> {
     setState(() => _responsiveStreaming = responsive);
   }
 
+  void _loadAudioStreaming() {
+    if (!mounted) return;
+    setState(() {
+      _audioStreaming = DeviceStorage.shared.audioStreamingEnabled.value;
+    });
+  }
+
+  Future<void> _setAudioStreaming(bool enabled) async {
+    try {
+      await DeviceStorage.shared.setAudioStreamingEnabled(enabled);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not save the system audio preference. Try again.',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Stored as suppression, shown as the reminder itself, so the switch reads
+  /// the way the dialog's checkbox does: on means AFK still explains.
+  void _loadCloseNotice() {
+    setState(() {
+      _closeNotice = !DeviceStorage.shared.isTerminalCloseNoticeSuppressed;
+    });
+  }
+
+  Future<void> _setCloseNotice(bool enabled) async {
+    await DeviceStorage.shared.setTerminalCloseNoticeSuppressed(!enabled);
+    setState(() => _closeNotice = enabled);
+  }
+
+  Future<void> _setPreventAutoLock(bool enabled) async {
+    try {
+      await DeviceStorage.shared.setPreventAutoLockEnabled(enabled);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not save the automatic locking preference. Try again.',
+          ),
+        ),
+      );
+    }
+  }
+
   @override
   void dispose() {
+    DeviceStorage.shared.audioStreamingEnabled.removeListener(
+      _loadAudioStreaming,
+    );
     _subscription?.cancel();
     super.dispose();
   }
@@ -238,7 +344,7 @@ class _GeneralSectionState extends State<_GeneralSection> {
     final clients = DeviceStorage.shared.getPairedClients();
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 48, 24, 24), // Top padding for title bar
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
       children: [
         // Startup section (only shown if supported)
         if (_launchAtLoginSupported) ...[
@@ -261,6 +367,72 @@ class _GeneralSectionState extends State<_GeneralSection> {
           ),
           const SizedBox(height: 24),
         ],
+        if (DisplayWakeService.shared.supportsAutoLockPrevention) ...[
+          _SectionHeader(title: 'Connection'),
+          const SizedBox(height: 8),
+          _Card(
+            children: [
+              _CardRow(
+                label: 'Prevent Automatic Locking',
+                trailing: ValueListenableBuilder<bool>(
+                  valueListenable: DeviceStorage.shared.preventAutoLockEnabled,
+                  builder: (context, enabled, child) => Transform.scale(
+                    scale: 0.7,
+                    child: Switch.adaptive(
+                      value: enabled,
+                      onChanged: _setPreventAutoLock,
+                      activeTrackColor: AppColors.accent,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              'Prevents automatic locking while a client is connected, including '
+              'terminal-only connections. Leaves your Mac exposed to anyone '
+              'nearby. Manual locks still work.',
+              style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+            ),
+          ),
+          const SizedBox(height: 24),
+        ],
+        // Terminal section. Offered wherever closing the window detaches a
+        // viewer rather than ending anything, since that is what the reminder
+        // explains — and where there is no notice there is nothing to reverse.
+        if (closingHidesWindow()) ...[
+          _SectionHeader(title: 'Terminal'),
+          const SizedBox(height: 8),
+          _Card(
+            children: [
+              _CardRow(
+                label: 'Remind Me When Closing',
+                trailing: Transform.scale(
+                  scale: 0.7,
+                  child: Switch.adaptive(
+                    value: _closeNotice,
+                    onChanged: _setCloseNotice,
+                    activeTrackColor: AppColors.accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: const Text(
+              'Closing the AFK window keeps your terminal sessions running. '
+              'AFK explains this before hiding the window, until you choose '
+              '“Don’t show this again”.',
+              style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+            ),
+          ),
+          const SizedBox(height: 24),
+        ],
         // Streaming section
         _SectionHeader(title: 'Streaming'),
         const SizedBox(height: 8),
@@ -277,6 +449,19 @@ class _GeneralSectionState extends State<_GeneralSection> {
                 ),
               ),
             ),
+            _CardRow(
+              label: 'Stream System Audio',
+              trailing: Transform.scale(
+                scale: 0.7,
+                child: Switch.adaptive(
+                  value: _audioStreaming,
+                  onChanged: DeviceStorage.shared.isAudioStreamingManaged
+                      ? null
+                      : _setAudioStreaming,
+                  activeTrackColor: AppColors.accent,
+                ),
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 4),
@@ -286,7 +471,24 @@ class _GeneralSectionState extends State<_GeneralSection> {
             _responsiveStreaming
                 ? 'Streams at half resolution for faster response. Recommended for Retina displays.'
                 : 'Full resolution for maximum sharpness. May be slower on some connections.',
-            style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
+            style: const TextStyle(
+              fontSize: 11,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            DeviceStorage.shared.isAudioStreamingManaged
+                ? 'System audio is managed by AFK_AUDIO_STREAMING.'
+                : 'System audio plays on the client '
+                      '${Platform.isMacOS ? '(macOS 13+). Changes apply immediately.' : '(via PulseAudio). Enabling may require reconnecting; disabling applies immediately.'}',
+            style: const TextStyle(
+              fontSize: 11,
+              color: AppColors.textSecondary,
+            ),
           ),
         ),
         const SizedBox(height: 24),
@@ -307,7 +509,10 @@ class _GeneralSectionState extends State<_GeneralSection> {
                     clients.isNotEmpty
                         ? '${clients.length} device${clients.length == 1 ? '' : 's'} paired'
                         : 'Not Paired',
-                    style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppColors.textSecondary,
+                    ),
                   ),
                 ],
               ),
@@ -350,11 +555,11 @@ class _GeneralSectionState extends State<_GeneralSection> {
       _isPairing = true;
       _pairingState = PairingState.generating;
     });
-    
+
     _subscription?.cancel();
     _subscription = widget.pairingService.startPairing().listen((state) {
       setState(() => _pairingState = state);
-      
+
       if (state == PairingState.success) {
         widget.onPairingSuccess();
         // Auto-close pairing after short delay
@@ -416,11 +621,18 @@ class _PairingContent extends StatelessWidget {
         return const Column(
           children: [
             SizedBox(
-              width: 20, height: 20,
-              child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.textSecondary),
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppColors.textSecondary,
+              ),
             ),
             SizedBox(height: 12),
-            Text('Generating code...', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+            Text(
+              'Generating code...',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
           ],
         );
 
@@ -438,12 +650,32 @@ class _PairingContent extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(first, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, letterSpacing: 2)),
+                  Text(
+                    first,
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 2,
+                    ),
+                  ),
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 8),
-                    child: Text('–', style: TextStyle(fontSize: 28, color: AppColors.textSecondary)),
+                    child: Text(
+                      '–',
+                      style: TextStyle(
+                        fontSize: 28,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
                   ),
-                  Text(second, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, letterSpacing: 2)),
+                  Text(
+                    second,
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 2,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -460,7 +692,10 @@ class _PairingContent extends StatelessWidget {
           children: [
             Icon(Icons.check_circle, size: 32, color: AppColors.success),
             SizedBox(height: 8),
-            Text('Paired!', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+            Text(
+              'Paired!',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+            ),
           ],
         );
 
@@ -469,14 +704,21 @@ class _PairingContent extends StatelessWidget {
         return Column(
           children: [
             Icon(
-              state == PairingState.timeout ? Icons.schedule : Icons.warning_amber_rounded,
+              state == PairingState.timeout
+                  ? Icons.schedule
+                  : Icons.warning_amber_rounded,
               size: 32,
-              color: state == PairingState.timeout ? AppColors.textSecondary : AppColors.warning,
+              color: state == PairingState.timeout
+                  ? AppColors.textSecondary
+                  : AppColors.warning,
             ),
             const SizedBox(height: 8),
             Text(
               state == PairingState.timeout ? 'Timed out' : (error ?? 'Failed'),
-              style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.textSecondary,
+              ),
             ),
           ],
         );
@@ -530,14 +772,21 @@ class _DeviceRow extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   'Paired ${_formatDate(date)}',
-                  style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
               ],
             ),
           ),
           GestureDetector(
             onTap: onRemove,
-            child: const Icon(Icons.delete_outline, size: 16, color: AppColors.destructive),
+            child: const Icon(
+              Icons.delete_outline,
+              size: 16,
+              color: AppColors.destructive,
+            ),
           ),
         ],
       ),
@@ -545,288 +794,21 @@ class _DeviceRow extends StatelessWidget {
   }
 
   String _formatDate(DateTime date) {
-    final months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
     return '${months[date.month - 1]} ${date.day}, ${date.year}';
-  }
-}
-
-// ─────────────────────────────────────────────────────────────
-// CLI Section
-// ─────────────────────────────────────────────────────────────
-
-class _CliSection extends StatefulWidget {
-  const _CliSection();
-
-  @override
-  State<_CliSection> createState() => _CliSectionState();
-}
-
-class _CliSectionState extends State<_CliSection> {
-  bool _isInstalled = false;
-  String? _error;
-  String? _command; // Command to show user for manual installation
-
-  static const _channel = MethodChannel('app.afkdev.app_host');
-
-  @override
-  void initState() {
-    super.initState();
-    _refreshStatus();
-  }
-
-  Future<void> _refreshStatus() async {
-    try {
-      final result = await _channel.invokeMethod<bool>('isCliInstalled');
-      if (mounted) {
-        setState(() {
-          _isInstalled = result ?? false;
-          // Clear error state when status is refreshed and CLI is now installed
-          if (_isInstalled) {
-            _error = null;
-            _command = null;
-          }
-        });
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _install() async {
-    try {
-      // First check if already installed (e.g., user ran manual command)
-      final alreadyInstalled = await _channel.invokeMethod<bool>('isCliInstalled') ?? false;
-      if (alreadyInstalled) {
-        if (mounted) {
-          setState(() {
-            _isInstalled = true;
-            _error = null;
-            _command = null;
-          });
-        }
-        return;
-      }
-
-      final dynamic rawResult = await _channel.invokeMethod('installCLI');
-      if (!mounted) return;
-
-      final result = rawResult as Map<Object?, Object?>?;
-      final success = result?['success'] as bool? ?? false;
-      if (success) {
-        setState(() {
-          _isInstalled = true;
-          _error = null;
-          _command = null;
-        });
-      } else {
-        final errorType = result?['errorType'] as String?;
-        final error = result?['error'] as String?;
-        final command = result?['command'] as String?;
-
-        setState(() {
-          _error = errorType == 'permission'
-              ? 'Permission denied. Run this command in Terminal:'
-              : error ?? 'Installation failed';
-          _command = command;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
-    }
-  }
-
-  Future<void> _uninstall() async {
-    try {
-      final dynamic rawResult = await _channel.invokeMethod('uninstallCLI');
-      if (!mounted) return;
-
-      final result = rawResult as Map<Object?, Object?>?;
-      final success = result?['success'] as bool? ?? false;
-      if (success) {
-        setState(() {
-          _isInstalled = false;
-          _error = null;
-          _command = null;
-        });
-      } else {
-        final errorType = result?['errorType'] as String?;
-        final error = result?['error'] as String?;
-        final command = result?['command'] as String?;
-
-        setState(() {
-          _error = errorType == 'permission'
-              ? 'Permission denied. Run this command in Terminal:'
-              : error ?? 'Uninstall failed';
-          _command = command;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
-    }
-  }
-
-  void _copyCommand() {
-    if (_command != null) {
-      Clipboard.setData(ClipboardData(text: _command!));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
-      children: [
-        // Installation
-        _SectionHeader(title: 'Command Line Tool'),
-        const SizedBox(height: 8),
-        _Card(
-          children: [
-            _CardRow(
-              label: 'Status',
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _StatusDot(isActive: _isInstalled),
-                  const SizedBox(width: 6),
-                  Text(
-                    _isInstalled ? 'Installed' : 'Not Installed',
-                    style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
-                  ),
-                ],
-              ),
-            ),
-            const _CardDivider(),
-            _CardRow(
-              child: _isInstalled
-                  ? OutlinedButton(
-                      onPressed: _uninstall,
-                      child: const Text('Uninstall'),
-                    )
-                  : ElevatedButton(
-                      onPressed: _install,
-                      style: ElevatedButton.styleFrom(backgroundColor: AppColors.accent),
-                      child: const Text('Install'),
-                    ),
-            ),
-          ],
-        ),
-        if (_error != null) ...[
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              _error!,
-              style: const TextStyle(fontSize: 11, color: AppColors.destructive),
-            ),
-          ),
-        ],
-        if (_command != null) ...[
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.groupedBackground,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.separator),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: SelectableText(
-                    _command!,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontFamily: 'monospace',
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  icon: const Icon(Icons.copy, size: 16),
-                  onPressed: _copyCommand,
-                  tooltip: 'Copy to clipboard',
-                  visualDensity: VisualDensity.compact,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 4),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              'After running the command, click Install again to verify.',
-              style: TextStyle(fontSize: 11, color: AppColors.textSecondary.withValues(alpha: 0.8)),
-            ),
-          ),
-        ],
-        const SizedBox(height: 4),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Text(
-            _isInstalled
-                ? 'The afk command is available at /usr/local/bin/afk.'
-                : 'Installs the afk command to /usr/local/bin so you can use it from any terminal.',
-            style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
-          ),
-        ),
-
-        const SizedBox(height: 28),
-
-        // Getting Started
-        _SectionHeader(title: 'Getting Started'),
-        const SizedBox(height: 8),
-        _Card(
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Connect with your coding agent',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'The AFK CLI lets your coding agent (like Claude Code) send push notifications to your phone when it needs attention.',
-                    style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Run this command in your terminal:',
-                    style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: AppColors.background,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: AppColors.separator),
-                    ),
-                    child: SelectableText(
-                      'afk setup',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontFamily: 'SF Mono',
-                        fontFamilyFallback: const ['Menlo', 'monospace'],
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'This walks you through connecting AFK to your agent\'s hook system. '
-                    'Once set up, you\'ll get a notification on your phone whenever the agent needs your input.',
-                    style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
   }
 }
 
@@ -869,7 +851,7 @@ class _SupportSectionState extends State<_SupportSection> {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
       children: [
         _SectionHeader(title: 'Diagnostic Logs'),
         const SizedBox(height: 8),
@@ -879,7 +861,10 @@ class _SupportSectionState extends State<_SupportSection> {
               label: 'Log Size',
               trailing: Text(
                 _formatBytes(_logSize),
-                style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: AppColors.textSecondary,
+                ),
               ),
             ),
             const _CardDivider(),
@@ -891,10 +876,7 @@ class _SupportSectionState extends State<_SupportSection> {
                     child: Text(_copied ? 'Copied!' : 'Copy Logs'),
                   ),
                   const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: _clearLogs,
-                    child: const Text('Clear'),
-                  ),
+                  TextButton(onPressed: _clearLogs, child: const Text('Clear')),
                 ],
               ),
             ),
@@ -914,17 +896,27 @@ class _SupportSectionState extends State<_SupportSection> {
         _Card(
           children: [
             _CardRow(
-              onTap: () => launchUrl(Uri.parse('https://app.youform.com/forms/t3xgvtxk')),
+              onTap: () => launchUrl(
+                Uri.parse('https://app.youform.com/forms/t3xgvtxk'),
+              ),
               child: const Row(
                 children: [
-                  Icon(Icons.feedback_outlined, size: 16, color: AppColors.accent),
+                  Icon(
+                    Icons.feedback_outlined,
+                    size: 16,
+                    color: AppColors.accent,
+                  ),
                   SizedBox(width: 8),
                   Text(
                     'Send Feedback',
                     style: TextStyle(fontSize: 13, color: AppColors.accent),
                   ),
                   Spacer(),
-                  Icon(Icons.open_in_new, size: 14, color: AppColors.textSecondary),
+                  Icon(
+                    Icons.open_in_new,
+                    size: 14,
+                    color: AppColors.textSecondary,
+                  ),
                 ],
               ),
             ),
@@ -981,7 +973,9 @@ class _AboutSectionState extends State<_AboutSection> {
   Future<void> _loadVersion() async {
     final info = await PackageInfo.fromPlatform();
     if (mounted) {
-      setState(() => _version = 'Version ${info.version} (${info.buildNumber})');
+      setState(
+        () => _version = 'Version ${info.version} (${info.buildNumber})',
+      );
     }
   }
 
@@ -1004,18 +998,26 @@ class _AboutSectionState extends State<_AboutSection> {
           // App icon
           ClipRRect(
             borderRadius: BorderRadius.circular(14),
-            child: Image.asset(
-              'assets/app_icon.png',
-              width: 64,
-              height: 64,
-            ),
+            child: Image.asset('assets/app_icon.png', width: 64, height: 64),
           ),
           const SizedBox(height: 16),
-          const Text('AFK Host', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+          const Text(
+            'AFK Host',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          ),
           const SizedBox(height: 4),
-          Text(_version, style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+          Text(
+            _version,
+            style: const TextStyle(
+              fontSize: 11,
+              color: AppColors.textSecondary,
+            ),
+          ),
           const SizedBox(height: 4),
-          const Text('Remote desktop for mobile', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+          const Text(
+            'Remote desktop for mobile',
+            style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+          ),
           const SizedBox(height: 20),
           if (showUpdateButton)
             OutlinedButton(
@@ -1084,17 +1086,24 @@ class _CardRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final content = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: child ?? Row(
-        children: [
-          if (label != null) Text(label!, style: const TextStyle(fontSize: 13)),
-          const Spacer(),
-          if (trailing != null) trailing!,
-        ],
-      ),
+      child:
+          child ??
+          Row(
+            children: [
+              if (label != null)
+                Text(label!, style: const TextStyle(fontSize: 13)),
+              const Spacer(),
+              ?trailing,
+            ],
+          ),
     );
 
     if (onTap != null) {
-      return GestureDetector(onTap: onTap, behavior: HitTestBehavior.opaque, child: content);
+      return GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: content,
+      );
     }
     return content;
   }

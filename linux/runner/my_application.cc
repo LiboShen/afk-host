@@ -6,10 +6,15 @@
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
+#include "host_lifecycle_linux.h"
+#include "input_injection_linux.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  // The one window this host ever builds, kept so a later activation can
+  // present it rather than build a second one.
+  GtkWindow* window;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -22,8 +27,38 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+
+  // Launching AFK again is how a hidden window comes back. There is no tray
+  // on Linux (design §Windows/Linux Parity), so activating the running
+  // instance is the only reopen route there is — and starting a second host
+  // over the first is never what the user meant by it.
+  if (self->window != nullptr) {
+    gtk_window_present(self->window);
+    return;
+  }
+
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  self->window = window;
+
+  // Set window icon from bundled asset.
+  // Use gtk_window_set_icon() which properly sets _NET_WM_ICON for X11.
+  g_autoptr(GError) icon_error = nullptr;
+  gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
+  if (exe_path != nullptr) {
+    gchar* exe_dir = g_path_get_dirname(exe_path);
+    gchar* icon_path = g_build_filename(exe_dir, "data", "app_icon.png", nullptr);
+    GdkPixbuf* icon_pixbuf = gdk_pixbuf_new_from_file(icon_path, &icon_error);
+    if (icon_pixbuf != nullptr) {
+      gtk_window_set_icon(window, icon_pixbuf);
+      g_object_unref(icon_pixbuf);
+    } else if (icon_error != nullptr) {
+      g_warning("Failed to load window icon: %s", icon_error->message);
+    }
+    g_free(icon_path);
+    g_free(exe_dir);
+    g_free(exe_path);
+  }
 
   // Use a header bar when running in GNOME as this is the common style used
   // by applications and is the setup most users will be using (e.g. Ubuntu
@@ -42,14 +77,16 @@ static void my_application_activate(GApplication* application) {
     }
   }
 #endif
+  // Set on the window either way, not only on the traditional title bar: a
+  // header bar's title is its own label and leaves _NET_WM_NAME empty, and the
+  // container finds this window by that name to minimize it at startup.
+  gtk_window_set_title(window, "AFK Host");
   if (use_header_bar) {
     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
     gtk_widget_show(GTK_WIDGET(header_bar));
     gtk_header_bar_set_title(header_bar, "AFK Host");
     gtk_header_bar_set_show_close_button(header_bar, TRUE);
     gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
-  } else {
-    gtk_window_set_title(window, "AFK Host");
   }
 
   gtk_window_set_default_size(window, 1280, 720);
@@ -74,6 +111,13 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  // Register input injection method channel for X11
+  register_input_injection_channel(view);
+
+  // Closing the window keeps the host and its terminal sessions running, so
+  // the close button asks Dart first and hides only on its say-so.
+  register_host_lifecycle_channel(view, window);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -142,7 +186,11 @@ MyApplication* my_application_new() {
   // the application to be recognized beyond its binary name.
   g_set_prgname(APPLICATION_ID);
 
+  // Deliberately no "flags": the default is a unique application, so a second
+  // launch activates this one instead of starting a rival host. The flag is
+  // left off rather than named, since the enumerator for "no flags" is
+  // deprecated on newer GLib and absent on older, and this builds on both.
   return MY_APPLICATION(g_object_new(my_application_get_type(),
-                                     "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_NON_UNIQUE, nullptr));
+                                     "application-id", APPLICATION_ID,
+                                     nullptr));
 }

@@ -1,0 +1,6 @@
+// Optional personal signing for Debug and Profile only. Set your team below.
+AFK_DEVELOPMENT_TEAM =
+DEVELOPMENT_TEAM[config=Debug] = $(AFK_DEVELOPMENT_TEAM)
+DEVELOPMENT_TEAM[config=Profile] = $(AFK_DEVELOPMENT_TEAM)
+CODE_SIGN_IDENTITY[config=Debug] = Apple Development
+CODE_SIGN_IDENTITY[config=Profile] = Apple Development

@@ -1,67 +1,84 @@
 /// Cryptographic service for Ed25519 message signing and verification.
 /// Handles secure communication with the signaling server and paired devices.
+///
+/// Uses the shared [generateKeyPair], [signPayload], and [verifySignature]
+/// from `afk_shared` for the actual crypto operations. This class manages
+/// key material in memory only. Device storage delegates persistence to a
+/// platform-appropriate private-key store.
 library;
 
-import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:afk_shared/afk_shared.dart' as afk_shared;
 import 'package:cryptography/cryptography.dart';
+
 import 'log_service.dart';
 
 class CryptoService {
   static final CryptoService shared = CryptoService._();
   CryptoService._();
 
-  final _ed25519 = Ed25519();
   SimpleKeyPair? _keyPair;
 
-  /// Initialize with existing keypair or generate new one
+  /// Initialize with an existing seed or generate a new keypair.
+  ///
+  /// A supplied seed must contain the 32 bytes consumed by Ed25519. Rejecting
+  /// short seeds here prevents corrupt persisted data from rotating identity.
   Future<void> initialize({Uint8List? seed}) async {
-    if (seed != null && seed.length >= 32) {
-      // Create keypair from seed
-      _keyPair = await _ed25519.newKeyPairFromSeed(seed.sublist(0, 32));
-    } else {
-      // Generate new random keypair
-      _keyPair = await _ed25519.newKeyPair();
+    if (seed != null) _validateSeed(seed);
+    _keyPair = await afk_shared.generateKeyPair(seed: seed?.toList());
+  }
+
+  /// Deterministically derives the wire-format public key for [seed].
+  static Future<String> publicKeyBase64ForSeed(Uint8List seed) async {
+    _validateSeed(seed);
+    final keyPair = await afk_shared.generateKeyPair(seed: seed.toList());
+    final publicKey = await afk_shared.extractPublicKeyBytes(keyPair);
+    return afk_shared.toBase64(publicKey);
+  }
+
+  static void _validateSeed(Uint8List seed) {
+    if (seed.length < 32) {
+      throw ArgumentError.value(
+        seed.length,
+        'seed.length',
+        'An Ed25519 seed must contain at least 32 bytes',
+      );
     }
   }
 
-  /// Get public key as base64 string
+  /// Get public key as base64 string.
   Future<String> getPublicKeyBase64() async {
     if (_keyPair == null) {
       await initialize();
     }
-    final publicKey = await _keyPair!.extractPublicKey();
-    return base64Encode(publicKey.bytes);
+    final bytes = await afk_shared.extractPublicKeyBytes(_keyPair!);
+    return afk_shared.toBase64(bytes);
   }
 
-  /// Get private key as bytes (for storage)
+  /// Get private key as bytes (for storage).
   Future<Uint8List> getPrivateKeyBytes() async {
     if (_keyPair == null) {
       await initialize();
     }
-    final privateKey = await _keyPair!.extractPrivateKeyBytes();
-    return Uint8List.fromList(privateKey);
+    final bytes = await afk_shared.extractPrivateKeyBytes(_keyPair!);
+    return Uint8List.fromList(bytes);
   }
 
-  /// Sign a message payload and return SignedPayload
+  /// Sign a message payload and return [SignedPayload].
   Future<SignedPayload?> signPayload(Map<String, dynamic> message) async {
     if (_keyPair == null) {
       await initialize();
     }
 
     try {
-      // Serialize to canonical JSON (sorted keys for consistent signing)
-      final payloadString = _canonicalJson(message);
-      final payloadBytes = utf8.encode(payloadString);
-
-      // Sign the payload
-      final signature = await _ed25519.sign(payloadBytes, keyPair: _keyPair!);
-      final signatureBase64 = base64Encode(signature.bytes);
-
+      final result = await afk_shared.signPayload(
+        keyPair: _keyPair!,
+        message: message,
+      );
       return SignedPayload(
-        payload: payloadString,
-        signature: signatureBase64,
+        payload: result.payload,
+        signature: result.signature,
       );
     } catch (e) {
       hlog('Failed to sign payload: $e', source: 'Crypto');
@@ -69,46 +86,21 @@ class CryptoService {
     }
   }
 
-  /// Verify a signed payload from a remote device
+  /// Verify a signed payload from a remote device.
   Future<bool> verifyPayload(
     String payload,
     String signatureBase64,
     String publicKeyBase64,
   ) async {
-    try {
-      final payloadBytes = utf8.encode(payload);
-      final signatureBytes = base64Decode(signatureBase64);
-      final publicKeyBytes = base64Decode(publicKeyBase64);
-
-      final publicKey = SimplePublicKey(publicKeyBytes, type: KeyPairType.ed25519);
-      final signature = Signature(signatureBytes, publicKey: publicKey);
-
-      return await _ed25519.verify(payloadBytes, signature: signature);
-    } catch (e) {
-      hlog('Failed to verify payload: $e', source: 'Crypto');
-      return false;
-    }
-  }
-
-  /// Convert map to canonical JSON string (sorted keys)
-  String _canonicalJson(Map<String, dynamic> map) {
-    return jsonEncode(_sortedMap(map));
-  }
-
-  dynamic _sortedMap(dynamic value) {
-    if (value is Map<String, dynamic>) {
-      final sorted = Map<String, dynamic>.fromEntries(
-        value.entries.toList()..sort((a, b) => a.key.compareTo(b.key)),
-      );
-      return sorted.map((k, v) => MapEntry(k, _sortedMap(v)));
-    } else if (value is List) {
-      return value.map(_sortedMap).toList();
-    }
-    return value;
+    return await afk_shared.verifySignature(
+      payload: payload,
+      signatureBase64: signatureBase64,
+      publicKeyBase64: publicKeyBase64,
+    );
   }
 }
 
-/// Represents a signed payload for transmission
+/// Represents a signed payload for transmission.
 class SignedPayload {
   final String payload;
   final String signature;

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=AFK Host
+Comment=WebRTC remote desktop host for AFK
+Exec=afk_host
+Icon=afk-host
+Type=Application
+Categories=Utility;RemoteAccess;
+Keywords=remote;desktop;webrtc;screen;share;
+StartupNotify=true
+Terminal=false

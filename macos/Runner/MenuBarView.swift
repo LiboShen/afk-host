@@ -85,8 +85,30 @@ struct MenuBarView: View {
                     Spacer()
                 }
             }
+
+            // Sessions outlive the window, so this is the only place that
+            // answers "is anything still running?" while AFK is closed.
+            HStack(spacing: 6) {
+                Image(systemName: hasTerminalSessions ? "terminal.fill" : "terminal")
+                    .font(.caption)
+                Text(terminalSessionSummary)
+                    .font(.caption)
+                Spacer()
+            }
+            // Weight carries the state alongside the filled glyph and the
+            // wording, rather than adding a third green to this popover.
+            .foregroundColor(hasTerminalSessions ? .primary : .secondary)
         }
         .padding(.vertical, 2)
+    }
+
+    private var hasTerminalSessions: Bool { appState.terminalSessionCount > 0 }
+
+    private var terminalSessionSummary: String {
+        let count = appState.terminalSessionCount
+        if count == 0 { return "No terminal sessions" }
+        if count == 1 { return "1 terminal session running" }
+        return "\(count) terminal sessions running"
     }
 
     // MARK: - Actions Section
@@ -121,18 +143,18 @@ struct MenuBarView: View {
                 .padding(.vertical, 2)
             }
 
-            // CLI status / link to settings
-            HStack {
-                Image(systemName: "terminal")
-                    .foregroundColor(appState.isCliInstalled ? .green : .secondary)
-                    .font(.caption)
-                Text(appState.isCliInstalled ? "CLI installed" : "CLI not installed")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Spacer()
+            // Terminal button
+            Button(action: { appState.showTerminalWindow() }) {
+                HStack {
+                    Image(systemName: "terminal")
+                    Text("Open AFK Terminal")
+                    Spacer()
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .padding(.horizontal, 4)
-            .padding(.vertical, 2)
+            .padding(.vertical, 6)
 
             // Settings button
             Button(action: { appState.showSettingsWindow() }) {

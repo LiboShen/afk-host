@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
@@ -20,7 +21,8 @@ class PermissionsOnboardingView extends StatefulWidget {
   const PermissionsOnboardingView({super.key, required this.onComplete});
 
   @override
-  State<PermissionsOnboardingView> createState() => _PermissionsOnboardingViewState();
+  State<PermissionsOnboardingView> createState() =>
+      _PermissionsOnboardingViewState();
 }
 
 class _PermissionsOnboardingViewState extends State<PermissionsOnboardingView> {
@@ -35,7 +37,10 @@ class _PermissionsOnboardingViewState extends State<PermissionsOnboardingView> {
     super.initState();
     _checkPermissions();
     // Poll every second to detect when user grants permissions in System Settings
-    _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) => _checkPermissions());
+    _pollTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _checkPermissions(),
+    );
   }
 
   @override
@@ -98,7 +103,10 @@ class _PermissionsOnboardingViewState extends State<PermissionsOnboardingView> {
               children: [
                 const Text(
                   'This app requires:',
-                  style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 _PermissionRow(
@@ -160,8 +168,20 @@ class _PermissionRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-              Text(description, style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              Text(
+                description,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.textSecondary,
+                ),
+              ),
             ],
           ),
         ),
@@ -202,8 +222,15 @@ class PairingOnboardingView extends StatefulWidget {
 }
 
 class _PairingOnboardingViewState extends State<PairingOnboardingView> {
+  /// Headless deployments (AFK_HEADLESS=1, e.g. the standalone container) have
+  /// no user in front of this UI to press retry, so pairing re-arms itself
+  /// after a timeout or error and logs a fresh code.
+  static final bool _isHeadless = Platform.environment['AFK_HEADLESS'] == '1';
+
   PairingState _state = PairingState.idle;
   StreamSubscription<PairingState>? _subscription;
+  Timer? _headlessRetryTimer;
+  int _headlessErrorRetries = 0;
 
   @override
   void initState() {
@@ -214,12 +241,34 @@ class _PairingOnboardingViewState extends State<PairingOnboardingView> {
   void _startPairing() {
     _subscription?.cancel();
     _subscription = widget.pairingService.startPairing().listen((state) {
-      if (mounted) setState(() => _state = state);
+      if (!mounted) return;
+      setState(() => _state = state);
+      if (state == PairingState.waitingForClient) {
+        _headlessErrorRetries = 0;
+      } else if (_isHeadless &&
+          (state == PairingState.timeout || state == PairingState.error)) {
+        _scheduleHeadlessRetry(isError: state == PairingState.error);
+      }
+    });
+  }
+
+  void _scheduleHeadlessRetry({required bool isError}) {
+    // A timeout just means nobody entered the code yet - re-arm quickly with a
+    // fresh one. Errors (e.g. signaling server unreachable while the container
+    // network comes up) back off to avoid hammering the server.
+    final seconds = isError
+        ? (_headlessErrorRetries < 5 ? 5 * (_headlessErrorRetries + 1) : 30)
+        : 2;
+    if (isError) _headlessErrorRetries++;
+    _headlessRetryTimer?.cancel();
+    _headlessRetryTimer = Timer(Duration(seconds: seconds), () {
+      if (mounted) _startPairing();
     });
   }
 
   @override
   void dispose() {
+    _headlessRetryTimer?.cancel();
     _subscription?.cancel();
     if (_state == PairingState.waitingForClient) {
       widget.pairingService.cancelPairing();
@@ -261,9 +310,16 @@ class _PairingOnboardingViewState extends State<PairingOnboardingView> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2)),
+              SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
               SizedBox(height: 16),
-              Text('Generating code...', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+              Text(
+                'Generating code...',
+                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              ),
             ],
           ),
         );
@@ -278,7 +334,10 @@ class _PairingOnboardingViewState extends State<PairingOnboardingView> {
             children: [
               Icon(Icons.check_circle, size: 48, color: AppColors.success),
               SizedBox(height: 12),
-              Text('Paired Successfully!', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              Text(
+                'Paired Successfully!',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
             ],
           ),
         );
@@ -290,14 +349,21 @@ class _PairingOnboardingViewState extends State<PairingOnboardingView> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                _state == PairingState.timeout ? Icons.schedule : Icons.warning_amber_rounded,
+                _state == PairingState.timeout
+                    ? Icons.schedule
+                    : Icons.warning_amber_rounded,
                 size: 48,
-                color: _state == PairingState.timeout ? AppColors.textSecondary : AppColors.warning,
+                color: _state == PairingState.timeout
+                    ? AppColors.textSecondary
+                    : AppColors.warning,
               ),
               const SizedBox(height: 12),
               Text(
                 _state == PairingState.timeout ? 'Timed Out' : 'Pairing Failed',
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
           ),
@@ -317,7 +383,10 @@ class _PairingOnboardingViewState extends State<PairingOnboardingView> {
           children: [
             _StepBadge(number: 1),
             const SizedBox(width: 10),
-            const Text('Open the AFK app on your iPhone', style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
+            const Text(
+              'Open the AFK app on your iPhone',
+              style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+            ),
           ],
         ),
         const SizedBox(height: 8),
@@ -325,7 +394,10 @@ class _PairingOnboardingViewState extends State<PairingOnboardingView> {
           children: [
             _StepBadge(number: 2),
             const SizedBox(width: 10),
-            const Text('Enter this code:', style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
+            const Text(
+              'Enter this code:',
+              style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+            ),
           ],
         ),
         const SizedBox(height: 16),
@@ -340,12 +412,32 @@ class _PairingOnboardingViewState extends State<PairingOnboardingView> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(first, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, letterSpacing: 2)),
+              Text(
+                first,
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 2,
+                ),
+              ),
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 8),
-                child: Text('–', style: TextStyle(fontSize: 28, color: AppColors.textSecondary)),
+                child: Text(
+                  '–',
+                  style: TextStyle(
+                    fontSize: 28,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
               ),
-              Text(second, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, letterSpacing: 2)),
+              Text(
+                second,
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 2,
+                ),
+              ),
             ],
           ),
         ),
@@ -363,7 +455,10 @@ class _PairingOnboardingViewState extends State<PairingOnboardingView> {
             widget.pairingService.cancelPairing();
             widget.onSkip();
           },
-          child: const Text("I'll do this later", style: TextStyle(color: AppColors.textSecondary)),
+          child: const Text(
+            "I'll do this later",
+            style: TextStyle(color: AppColors.textSecondary),
+          ),
         );
 
       case PairingState.success:
@@ -404,9 +499,19 @@ class _StepBadge extends StatelessWidget {
     return Container(
       width: 22,
       height: 22,
-      decoration: const BoxDecoration(shape: BoxShape.circle, color: AppColors.accent),
+      decoration: const BoxDecoration(
+        shape: BoxShape.circle,
+        color: AppColors.accent,
+      ),
       child: Center(
-        child: Text('$number', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white)),
+        child: Text(
+          '$number',
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+          ),
+        ),
       ),
     );
   }

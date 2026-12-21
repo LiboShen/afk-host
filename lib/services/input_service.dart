@@ -1,30 +1,23 @@
-/// Input service for injecting mouse and keyboard events via native platform code.
-/// Uses method channels on macOS/Windows, and xdg-desktop-portal on Linux.
+/// Parses remote input messages and delegates injection to an input backend.
 library;
 
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:flutter/services.dart';
+import 'package:afk_shared/afk_shared.dart';
+
+import 'backends/input_backend.dart';
 import 'log_service.dart';
 
-// Linux input handler - only actually used when Platform.isLinux
-import 'linux/linux_input_handler.dart';
-
-/// Input service that handles mouse/keyboard injection via platform channels.
+/// Service that validates and routes mouse, keyboard, and clipboard input.
 class InputService {
-  static const _channel = MethodChannel('app.afkdev.input_injection');
+  static final InputService shared = InputService();
 
-  // Singleton instance
-  static final InputService shared = InputService._();
+  final InputBackend _backend;
 
-  InputService._();
+  InputService({InputBackend? backend})
+    : _backend = backend ?? InputBackend.forCurrentPlatform();
 
-  // Callback for sending data channel messages back to client
-  void Function(Map<String, dynamic>)? sendDataChannelMessage;
-
-  /// Process incoming data channel message containing input events.
-  /// Returns true if the message was handled.
+  /// Process an incoming data channel message containing an input event.
   Future<bool> processDataChannelMessage(String message) async {
     try {
       final json = jsonDecode(message) as Map<String, dynamic>;
@@ -43,13 +36,13 @@ class InputService {
     }
   }
 
-  /// Process input event with type and data dictionary.
+  /// Process a validated input event type and payload.
   Future<bool> processInputEvent({
     required String type,
     required Map<String, dynamic> data,
   }) async {
     switch (type) {
-      case 'cursor_button':
+      case kInputCursorButton:
         final x = (data['x'] as num?)?.toDouble();
         final y = (data['y'] as num?)?.toDouble();
         final button = data['button'] as String?;
@@ -58,23 +51,18 @@ class InputService {
           hlog('Invalid cursor_button data format', source: 'Input');
           return false;
         }
-        return await processCursorButton(
-          x: x,
-          y: y,
-          button: button,
-          action: action,
-        );
+        return processCursorButton(x: x, y: y, button: button, action: action);
 
-      case 'cursor_move':
+      case kInputCursorMove:
         final x = (data['x'] as num?)?.toDouble();
         final y = (data['y'] as num?)?.toDouble();
         if (x == null || y == null) {
           hlog('Invalid cursor_move data format', source: 'Input');
           return false;
         }
-        return await mouseMove(x: x, y: y);
+        return mouseMove(x: x, y: y);
 
-      case 'cursor_scroll':
+      case kInputCursorScroll:
         final x = (data['x'] as num?)?.toDouble();
         final y = (data['y'] as num?)?.toDouble();
         final deltaX = (data['deltaX'] as num?)?.toDouble();
@@ -83,9 +71,9 @@ class InputService {
           hlog('Invalid cursor_scroll data format', source: 'Input');
           return false;
         }
-        return await scroll(x: x, y: y, deltaX: deltaX, deltaY: deltaY);
+        return scroll(x: x, y: y, deltaX: deltaX, deltaY: deltaY);
 
-      case 'key_input':
+      case kInputKey:
         final keyCode = data['keyCode'] as int?;
         final keyType = data['type'] as String?;
         final character = data['character'] as String?;
@@ -93,32 +81,30 @@ class InputService {
           hlog('Invalid key_input data format', source: 'Input');
           return false;
         }
-        return await processKeyInput(
+        return processKeyInput(
           keyCode: keyCode,
           type: keyType,
           character: character,
         );
 
-      case 'voice_input':
+      case kInputVoice:
         final text = data['text'] as String?;
-        // Note: action field is parsed but currently only 'paste_text' is supported
-        // final action = data['action'] as String? ?? 'paste_text';
         if (text == null || text.isEmpty) {
           hlog('Invalid voice_input data format', source: 'Input');
           return false;
         }
-        return await pasteText(text);
+        return pasteText(text);
 
-      case 'clipboard_paste':
+      case kInputClipboardPaste:
         final text = data['text'] as String?;
         if (text == null || text.isEmpty) {
           hlog('Invalid clipboard_paste data format', source: 'Input');
           return false;
         }
-        return await pasteText(text);
+        return pasteText(text);
 
-      // Legacy message types for backwards compatibility
-      case 'input_touch':
+      // Legacy message types retained for backwards compatibility.
+      case kInputTouch:
         final x = (data['x'] as num?)?.toDouble();
         final y = (data['y'] as num?)?.toDouble();
         final touchType = data['type'] as String?;
@@ -126,9 +112,9 @@ class InputService {
           hlog('Invalid input_touch data format', source: 'Input');
           return false;
         }
-        return await processTouchInput(x: x, y: y, type: touchType);
+        return processTouchInput(x: x, y: y, type: touchType);
 
-      case 'input_scroll':
+      case kInputScroll:
         final x = (data['x'] as num?)?.toDouble();
         final y = (data['y'] as num?)?.toDouble();
         final deltaX = (data['deltaX'] as num?)?.toDouble();
@@ -137,7 +123,7 @@ class InputService {
           hlog('Invalid input_scroll data format', source: 'Input');
           return false;
         }
-        return await scroll(x: x, y: y, deltaX: deltaX, deltaY: deltaY);
+        return scroll(x: x, y: y, deltaX: deltaX, deltaY: deltaY);
 
       default:
         hlog('Unknown input event type: $type', source: 'Input');
@@ -145,7 +131,7 @@ class InputService {
     }
   }
 
-  /// Process cursor button input (used by cursor_button message type).
+  /// Process a cursor button message.
   Future<bool> processCursorButton({
     required double x,
     required double y,
@@ -156,11 +142,11 @@ class InputService {
       case 'left':
         switch (action) {
           case 'down':
-            return await mouseDown(x: x, y: y, button: 0);
+            return mouseDown(x: x, y: y, button: 0);
           case 'up':
-            return await mouseUp(x: x, y: y, button: 0);
+            return mouseUp(x: x, y: y, button: 0);
           case 'double_click':
-            return await doubleClick(x: x, y: y);
+            return doubleClick(x: x, y: y);
           default:
             hlog('Unknown left button action: $action', source: 'Input');
             return false;
@@ -168,9 +154,9 @@ class InputService {
       case 'right':
         switch (action) {
           case 'down':
-            return await mouseDown(x: x, y: y, button: 1);
+            return mouseDown(x: x, y: y, button: 1);
           case 'up':
-            return await mouseUp(x: x, y: y, button: 1);
+            return mouseUp(x: x, y: y, button: 1);
           default:
             hlog('Unknown right button action: $action', source: 'Input');
             return false;
@@ -181,7 +167,7 @@ class InputService {
     }
   }
 
-  /// Process legacy touch input format.
+  /// Process the legacy touch input format.
   Future<bool> processTouchInput({
     required double x,
     required double y,
@@ -189,24 +175,24 @@ class InputService {
   }) async {
     switch (type) {
       case 'down':
-        return await mouseDown(x: x, y: y, button: 0);
+        return mouseDown(x: x, y: y, button: 0);
       case 'up':
-        return await mouseUp(x: x, y: y, button: 0);
+        return mouseUp(x: x, y: y, button: 0);
       case 'move':
-        return await mouseMove(x: x, y: y);
+        return mouseMove(x: x, y: y);
       case 'double_click':
-        return await doubleClick(x: x, y: y);
+        return doubleClick(x: x, y: y);
       case 'right_down':
-        return await mouseDown(x: x, y: y, button: 1);
+        return mouseDown(x: x, y: y, button: 1);
       case 'right_up':
-        return await mouseUp(x: x, y: y, button: 1);
+        return mouseUp(x: x, y: y, button: 1);
       default:
         hlog('Unknown touch type: $type', source: 'Input');
         return false;
     }
   }
 
-  /// Process key input with X11 keysym code.
+  /// Process key input with an X11 keysym code.
   Future<bool> processKeyInput({
     required int keyCode,
     required String type,
@@ -214,272 +200,50 @@ class InputService {
   }) async {
     switch (type) {
       case 'down':
-        return await keyDown(keyCode: keyCode);
+        return keyDown(keyCode: keyCode);
       case 'up':
-        return await keyUp(keyCode: keyCode);
+        return keyUp(keyCode: keyCode);
       case 'press':
-        return await keyPress(keyCode: keyCode, character: character);
+        return keyPress(keyCode: keyCode, character: character);
       default:
         hlog('Unknown key type: $type', source: 'Input');
         return false;
     }
   }
 
-  // ============ Platform Channel Methods ============
+  Future<bool> mouseMove({required double x, required double y}) =>
+      _backend.mouseMove(x: x, y: y);
 
-  /// Move mouse to position (normalized 0-1 coordinates).
-  Future<bool> mouseMove({required double x, required double y}) async {
-    if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
-      hlog('Input injection not supported on this platform', source: 'Input');
-      return false;
-    }
-
-    // Use Linux handler on Linux
-    if (Platform.isLinux) {
-      return await LinuxInputHandler.shared.mouseMove(x: x, y: y);
-    }
-
-    try {
-      final result = await _channel.invokeMethod<bool>('mouseMove', {
-        'x': x,
-        'y': y,
-      });
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('mouseMove failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
-
-  /// Mouse button down (button: 0=left, 1=right, 2=middle).
   Future<bool> mouseDown({
     required double x,
     required double y,
     required int button,
-  }) async {
-    if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
-      hlog('Input injection not supported on this platform', source: 'Input');
-      return false;
-    }
+  }) => _backend.mouseDown(x: x, y: y, button: button);
 
-    // Use Linux handler on Linux
-    if (Platform.isLinux) {
-      return await LinuxInputHandler.shared.mouseDown(x: x, y: y, button: button);
-    }
-
-    try {
-      final result = await _channel.invokeMethod<bool>('mouseDown', {
-        'x': x,
-        'y': y,
-        'button': button,
-      });
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('mouseDown failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
-
-  /// Mouse button up (button: 0=left, 1=right, 2=middle).
   Future<bool> mouseUp({
     required double x,
     required double y,
     required int button,
-  }) async {
-    if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
-      hlog('Input injection not supported on this platform', source: 'Input');
-      return false;
-    }
+  }) => _backend.mouseUp(x: x, y: y, button: button);
 
-    // Use Linux handler on Linux
-    if (Platform.isLinux) {
-      return await LinuxInputHandler.shared.mouseUp(x: x, y: y, button: button);
-    }
+  Future<bool> doubleClick({required double x, required double y}) =>
+      _backend.doubleClick(x: x, y: y);
 
-    try {
-      final result = await _channel.invokeMethod<bool>('mouseUp', {
-        'x': x,
-        'y': y,
-        'button': button,
-      });
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('mouseUp failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
-
-  /// Double-click at position.
-  Future<bool> doubleClick({required double x, required double y}) async {
-    if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
-      hlog('Input injection not supported on this platform', source: 'Input');
-      return false;
-    }
-
-    // Use Linux handler on Linux
-    if (Platform.isLinux) {
-      return await LinuxInputHandler.shared.doubleClick(x: x, y: y);
-    }
-
-    try {
-      final result = await _channel.invokeMethod<bool>('doubleClick', {
-        'x': x,
-        'y': y,
-      });
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('doubleClick failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
-
-  /// Scroll at position.
   Future<bool> scroll({
     required double x,
     required double y,
     required double deltaX,
     required double deltaY,
-  }) async {
-    if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
-      hlog('Input injection not supported on this platform', source: 'Input');
-      return false;
-    }
+  }) => _backend.scroll(x: x, y: y, deltaX: deltaX, deltaY: deltaY);
 
-    // Use Linux handler on Linux
-    if (Platform.isLinux) {
-      return await LinuxInputHandler.shared.scroll(x: x, y: y, deltaX: deltaX, deltaY: deltaY);
-    }
+  Future<bool> keyDown({required int keyCode}) =>
+      _backend.keyDown(keyCode: keyCode);
 
-    try {
-      final result = await _channel.invokeMethod<bool>('scroll', {
-        'x': x,
-        'y': y,
-        'deltaX': deltaX,
-        'deltaY': deltaY,
-      });
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('scroll failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
+  Future<bool> keyUp({required int keyCode}) =>
+      _backend.keyUp(keyCode: keyCode);
 
-  /// Key down (X11 keysym code).
-  Future<bool> keyDown({required int keyCode}) async {
-    if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
-      hlog('Input injection not supported on this platform', source: 'Input');
-      return false;
-    }
+  Future<bool> keyPress({required int keyCode, String? character}) =>
+      _backend.keyPress(keyCode: keyCode, character: character);
 
-    // Use Linux handler on Linux
-    if (Platform.isLinux) {
-      return await LinuxInputHandler.shared.keyDown(keyCode: keyCode);
-    }
-
-    try {
-      final result = await _channel.invokeMethod<bool>('keyDown', {
-        'keyCode': keyCode,
-      });
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('keyDown failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
-
-  /// Key up (X11 keysym code).
-  Future<bool> keyUp({required int keyCode}) async {
-    if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
-      hlog('Input injection not supported on this platform', source: 'Input');
-      return false;
-    }
-
-    // Use Linux handler on Linux
-    if (Platform.isLinux) {
-      return await LinuxInputHandler.shared.keyUp(keyCode: keyCode);
-    }
-
-    try {
-      final result = await _channel.invokeMethod<bool>('keyUp', {
-        'keyCode': keyCode,
-      });
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('keyUp failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
-
-  /// Key press (down + up, with optional character for Unicode override).
-  Future<bool> keyPress({required int keyCode, String? character}) async {
-    if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
-      hlog('Input injection not supported on this platform', source: 'Input');
-      return false;
-    }
-
-    // Use Linux handler on Linux
-    if (Platform.isLinux) {
-      return await LinuxInputHandler.shared.keyPress(keyCode: keyCode, character: character);
-    }
-
-    try {
-      final result = await _channel.invokeMethod<bool>('keyPress', {
-        'keyCode': keyCode,
-        if (character != null) 'character': character,
-      });
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('keyPress failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
-
-  /// Paste text via clipboard and Cmd+V.
-  Future<bool> pasteText(String text) async {
-    if (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux) {
-      hlog('Input injection not supported on this platform', source: 'Input');
-      return false;
-    }
-
-    // Use Linux handler on Linux
-    if (Platform.isLinux) {
-      return await LinuxInputHandler.shared.pasteText(text);
-    }
-
-    try {
-      final result = await _channel.invokeMethod<bool>('pasteText', {
-        'text': text,
-      });
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('pasteText failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
-
-  /// Check if accessibility permissions are granted (macOS only).
-  Future<bool> checkAccessibilityPermissions() async {
-    if (!Platform.isMacOS) {
-      return true; // Other platforms don't need explicit accessibility permission
-    }
-
-    try {
-      final result = await _channel.invokeMethod<bool>('checkAccessibility');
-      return result ?? false;
-    } on PlatformException catch (e) {
-      hlog('checkAccessibility failed: ${e.message}', source: 'Input');
-      return false;
-    }
-  }
-
-  /// Request accessibility permissions (macOS only, opens System Preferences).
-  Future<void> requestAccessibilityPermissions() async {
-    if (!Platform.isMacOS) return;
-
-    try {
-      await _channel.invokeMethod<void>('requestAccessibility');
-    } on PlatformException catch (e) {
-      hlog('requestAccessibility failed: ${e.message}', source: 'Input');
-    }
-  }
+  Future<bool> pasteText(String text) => _backend.pasteText(text);
 }
