@@ -29,6 +29,7 @@ void main() {
   late _RecordingNetworkMonitor networkMonitor;
   late Map<String, _RecordingClientSession> sessions;
   late RemoteSessionManager manager;
+  late _Board board;
   late int wakeCount;
   late Future<bool> Function() wakeDisplay;
   late int refreshCount;
@@ -43,6 +44,7 @@ void main() {
   }) {
     return RemoteSessionManager.forTesting(
       signalingService: signalingService,
+      clipboardBoard: board,
       networkMonitor: networkMonitor,
       screenCapture: screenCapture,
       setupTimeout: setupTimeout,
@@ -130,6 +132,7 @@ void main() {
     preventAutoLockEnabled = ValueNotifier(false);
     autoLockRequests = [];
     setPreventAutoLock = (_) async => true;
+    board = _Board();
     manager = createManager();
   });
 
@@ -161,6 +164,49 @@ void main() {
     await pumpEventQueue();
     return session;
   }
+
+  test(
+    'clipboard opt-in is private to the current peer and independent of preview',
+    () async {
+      completeCapture();
+      await manager.onConnectRequest('device-a', {kFieldClipboard: 1});
+      final peer = sessions['device-a']!;
+      final old = await connectClient('device-b');
+      manager.onSessionChunkedChannelOpen('device-a', peer.generation);
+      manager.onSessionChunkedChannelOpen('device-b', old.generation);
+      expect(
+        WireMessageCodec.tryDecode(peer.chunkedMessages.single)?.type,
+        kClipCaps,
+      );
+      expect(old.chunkedMessages, isEmpty);
+      final message = WireMessage(kClipPut, {
+        'id': 1,
+        'text': 'sample',
+      }).encode();
+      old.receiveChunked(message);
+      manager.onSessionDataChannelMessage('device-a', message);
+      expect(board.writes, isEmpty);
+      peer.receiveChunked(message);
+      await pumpEventQueue();
+      expect(board.writes, ['sample']);
+      expect(WireMessageCodec.tryDecode(peer.chunkedMessages.last)?.data, {
+        'id': 1,
+        'status': 'ok',
+      });
+
+      await manager.onConnectRequest('device-a', {kFieldClipboard: 1});
+      final replacement = sessions['device-a']!;
+      manager.onSessionChunkedChannelOpen('device-a', peer.generation);
+      expect(replacement.chunkedMessages, isEmpty);
+      manager.onSessionChunkedChannelOpen('device-a', replacement.generation);
+      peer.receiveChunked(
+        WireMessage(kClipPut, {'id': 2, 'text': 'stale'}).encode(),
+      );
+      replacement.receiveChunked(message);
+      await pumpEventQueue();
+      expect(board.writes, ['sample', 'sample']);
+    },
+  );
 
   group('ICE servers from the client', () {
     Map<String, dynamic> turn(String url) => {
@@ -1191,6 +1237,20 @@ void main() {
       await connectedClient('device-b');
     });
 
+    test('only diagnostic pongs advertise the terminal echo', () {
+      final origin = sessions['device-a']!;
+      origin.receiveChunked(
+        WireMessageCodec.encode(kDataChannelPing, {
+          kFieldProbeId: 'afk-rtt:1234',
+          'rates': {},
+        }),
+      );
+      final reply = WireMessageCodec.tryDecode(origin.chunkedMessages.single)!;
+      expect(reply.type, kDataChannelPong);
+      expect(reply.data, {kFieldProbeId: 'afk-rtt:1234', 'rates': {}});
+      expect(sessions['device-b']!.chunkedMessages, isEmpty);
+    });
+
     test('immediately echoes only to the originating peer without a PTY', () {
       final origin = sessions['device-a']!;
       for (final id in ['resume-42', ' opaque ', 'x' * 64, '😀' * 64]) {
@@ -1518,6 +1578,12 @@ class _RecordingNetworkMonitor implements NetworkMonitor {
   Future<void> stopMonitoring() async {
     stopCount++;
   }
+}
+
+class _Board extends Fake implements ClipBoardAdapter {
+  final writes = <String>[];
+  @override
+  Future<void> write(ClipItem item) async => writes.add(item.text!);
 }
 
 class _RecordingClientSession extends ClientSession {

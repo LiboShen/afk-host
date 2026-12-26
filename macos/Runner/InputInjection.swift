@@ -36,6 +36,10 @@ class InputInjection: NSObject, FlutterPlugin {
     func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         // Handle methods that don't require arguments first
         switch call.method {
+        case "pasteCurrent":
+            result(checkAccessibilityPermissions() && postPasteShortcut())
+            return
+
         case "checkAccessibility":
             let hasAccess = checkAccessibilityPermissions()
             result(hasAccess)
@@ -554,7 +558,7 @@ class InputInjection: NSObject, FlutterPlugin {
         }
     }
 
-    // MARK: - Text Paste
+    // MARK: - Paste
 
     private func handlePasteText(text: String) -> Bool {
         guard checkAccessibilityPermissions() else { return false }
@@ -567,16 +571,20 @@ class InputInjection: NSObject, FlutterPlugin {
             return false
         }
 
-        // Simulate Cmd+V by posting V key events with Command flag set directly
+        return postPasteShortcut()
+    }
+
+    // Only the focused application reads the current clipboard in response to ⌘V.
+    private func postPasteShortcut() -> Bool {
         let source = CGEventSource(stateID: .hidSystemState)
-        let vKeyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true)
-        let vKeyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
+        guard let vKeyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true),
+              let vKeyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
+        else { return false }
 
-        vKeyDown?.flags = .maskCommand
-        vKeyUp?.flags = .maskCommand
-
-        vKeyDown?.post(tap: .cghidEventTap)
-        vKeyUp?.post(tap: .cghidEventTap)
+        vKeyDown.flags = .maskCommand
+        vKeyUp.flags = .maskCommand
+        vKeyDown.post(tap: .cghidEventTap)
+        vKeyUp.post(tap: .cghidEventTap)
 
         return true
     }

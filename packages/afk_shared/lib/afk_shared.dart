@@ -8,7 +8,8 @@
 ///   TerminalMouseState
 /// - **Crypto:** Ed25519 key generation, signing, verification
 /// - **Constants:** size limits and message type strings
-/// - **Previews:** the tunnel stream codec and preview list messages
+/// - **Tunnel:** multiplexed preview and clipboard streams
+/// - **Clipboard:** negotiated formats, item validation and PNG transfers
 library;
 
 export 'src/crypto.dart'
@@ -24,6 +25,8 @@ export 'src/crypto.dart'
 
 export 'src/protocol/canonical_json.dart' show canonicalJsonEncode;
 
+export 'src/protocol/channel_diagnostics.dart';
+
 export 'src/protocol/chunked_codec.dart'
     show
         ChunkEnvelope,
@@ -34,6 +37,8 @@ export 'src/protocol/chunked_codec.dart'
         needsChunking,
         reassembleChunks,
         splitIntoChunks;
+
+export 'src/protocol/clipboard.dart';
 
 export 'src/protocol/constants.dart'
     show

@@ -1,10 +1,9 @@
 /// Multiplexed byte streams over the `tunnel` data channel.
 ///
-/// The phone opens a stream for every connection its preview web view makes
-/// to the in-app proxy listener; the host answers each one as an HTTP proxy.
 /// Each channel message is one frame: `[type:1][stream:4 BE][payload]`.
 ///
-/// - `open`: the phone starts a stream. Only the phone opens streams.
+/// - `open`: only the phone opens streams. An empty payload means preview;
+///   nonempty payloads require explicit dispatch by the host.
 /// - `data`: payload bytes, at most [kTunnelMaxPayload] per frame.
 /// - `end`: the sender will send no more bytes (half close).
 /// - `reset`: the stream is aborted in both directions.
@@ -116,14 +115,22 @@ class TunnelMux {
   int get openStreams => _streams.length;
   bool get isClosed => _closed;
 
-  /// Opens a new stream to the peer (phone side).
-  TunnelStream open() {
+  /// Opens a preview (empty payload) or a negotiated typed stream.
+  TunnelStream open({Uint8List? payload}) {
     if (_closed) throw StateError('Tunnel is closed');
-    final id = _nextId;
-    _nextId = _nextId >= 0xFFFFFFFF ? 1 : _nextId + 1;
+    if (payload != null && payload.length > kTunnelMaxPayload) {
+      throw ArgumentError('Tunnel open payload too large');
+    }
+    // A long-lived stream may still own an ID when the counter wraps.
+    if (_streams.length == 0xffffffff) throw StateError('No free stream IDs');
+    int id;
+    do {
+      id = _nextId;
+      _nextId = id == 0xffffffff ? 1 : id + 1;
+    } while (_streams.containsKey(id));
     final stream = TunnelStream._(this, id);
     _streams[id] = stream;
-    _write(TunnelFrame(TunnelFrameType.open, id));
+    _write(TunnelFrame(TunnelFrameType.open, id, payload));
     return stream;
   }
 
@@ -135,17 +142,25 @@ class TunnelMux {
     final existing = _streams[frame.stream];
     switch (frame.type) {
       case TunnelFrameType.open:
-        if (existing != null || onStream == null) {
+        if (existing != null ||
+            onStream == null ||
+            frame.stream == 0 ||
+            frame.payload.length > kTunnelMaxPayload) {
+          existing?._terminate();
           _write(TunnelFrame(TunnelFrameType.reset, frame.stream));
           return;
         }
-        final stream = TunnelStream._(this, frame.stream);
+        final stream = TunnelStream._(this, frame.stream, frame.payload);
         _streams[frame.stream] = stream;
         onStream!(stream);
       case TunnelFrameType.data:
         existing?._receive(frame.payload);
       case TunnelFrameType.end:
-        existing?._receiveEnd();
+        if (frame.payload.isEmpty) {
+          existing?._receiveEnd();
+        } else {
+          existing?.reset();
+        }
       case TunnelFrameType.reset:
         existing?._terminate();
       case TunnelFrameType.credit:
@@ -168,7 +183,8 @@ class TunnelMux {
     try {
       _send(frame.encode());
     } catch (_) {
-      // A failed send means the channel is going away; close() follows.
+      // Never report a clean end after losing bytes to a failed channel.
+      close();
     }
   }
 
@@ -179,7 +195,11 @@ class TunnelMux {
 
 /// One bidirectional byte stream inside the tunnel.
 class TunnelStream {
-  TunnelStream._(this._mux, this.id) : _credit = _mux.window {
+  TunnelStream._(this._mux, this.id, [Uint8List? payload])
+    : openPayload = payload == null
+          ? Uint8List(0)
+          : Uint8List.fromList(payload),
+      _credit = _mux.window {
     _input = StreamController<Uint8List>(
       onListen: _deliver,
       onResume: _deliver,
@@ -191,6 +211,10 @@ class TunnelStream {
 
   final TunnelMux _mux;
   final int id;
+
+  /// The received open payload. Only an empty payload may go to the HTTP proxy.
+  final Uint8List openPayload;
+
   late final StreamController<Uint8List> _input;
   final _incoming = Queue<Uint8List>();
   int _incomingBytes = 0;
@@ -214,10 +238,13 @@ class TunnelStream {
 
   bool get isTerminated => _terminated;
 
+  /// A half-close stops accepting writes even while input is still live.
+  bool get canWrite => !_terminated && !_endQueued;
+
   /// Queues bytes for the peer. Returns a future that completes when the
   /// queue is short enough to accept more, for callers that pace themselves.
   Future<void> write(List<int> bytes) {
-    if (_terminated || _endQueued || bytes.isEmpty) return Future.value();
+    if (!canWrite || bytes.isEmpty) return Future.value();
     final data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
     _outgoing.add(data);
     _outgoingBytes += data.length;
@@ -229,23 +256,23 @@ class TunnelStream {
   /// not granted credit. Does not end the stream.
   Future<void> addStream(Stream<List<int>> source) async {
     await for (final chunk in source) {
-      if (_terminated) return;
+      if (!canWrite) return;
       await write(chunk);
     }
   }
 
   /// Half-closes: no more bytes will be sent. Queued bytes are sent first.
   void end() {
-    if (_terminated || _endQueued) return;
+    if (!canWrite) return;
     _endQueued = true;
     _pump();
   }
 
   /// Aborts the stream in both directions.
   void reset() {
-    if (_terminated) return;
-    _mux._write(TunnelFrame(TunnelFrameType.reset, id));
+    if (_done.isCompleted) return;
     _terminate();
+    _mux._write(TunnelFrame(TunnelFrameType.reset, id));
   }
 
   Future<void> _whenWritable() {
@@ -288,9 +315,11 @@ class TunnelStream {
   }
 
   void _receive(Uint8List payload) {
-    if (_terminated || _peerEnded) return;
-    // A peer that ignores flow control is broken; drop the stream.
-    if (_incomingBytes + payload.length > _mux.window) {
+    if (_terminated) return;
+    if (_peerEnded ||
+        payload.isEmpty ||
+        payload.length > kTunnelMaxPayload ||
+        _incomingBytes + payload.length > _mux.window) {
       reset();
       return;
     }
@@ -301,6 +330,7 @@ class TunnelStream {
 
   void _receiveEnd() {
     if (_terminated) return;
+    if (_peerEnded) return reset();
     _peerEnded = true;
     _deliver();
   }

@@ -14,7 +14,6 @@
 library;
 
 import 'dart:convert';
-import 'dart:math';
 
 import 'constants.dart';
 import 'protocol_log.dart';
@@ -127,8 +126,9 @@ class ChunkEnvelope {
     Object? decoded;
     try {
       decoded = jsonDecode(json);
-    } on FormatException catch (e) {
-      throw InvalidChunkEnvelope('Not valid JSON: $e');
+    } on FormatException {
+      // FormatException includes a source excerpt, potentially clipboard data.
+      throw InvalidChunkEnvelope('Not valid JSON');
     }
     if (decoded is! Map<String, dynamic>) {
       throw InvalidChunkEnvelope('Chunk envelope is not a JSON object');
@@ -146,42 +146,43 @@ class ChunkEnvelope {
 
 /// Split [message] into a list of chunk payload strings.
 ///
-/// Uses UTF-8 byte length (not `String.length`) so that CJK and other
-/// multi-byte characters are not truncated mid-character and each chunk
-/// respects [kChunkSize] in bytes.
+/// Count UTF-8 bytes after escaping the payload inside the JSON envelope.
+/// Substring boundaries preserve a U+FEFF at the start of a chunk, which a
+/// fresh UTF-8 decode would otherwise discard as a byte-order mark.
 ///
 /// Throws [ChunkLimitExceeded] if the chunk count would exceed
 /// [kMaxChunksPerMessage].
 List<String> splitIntoChunks(String message) {
   if (message.isEmpty) return [''];
 
-  final bytes = utf8.encode(message);
   final chunks = <String>[];
-  int offset = 0;
-
-  while (offset < bytes.length) {
-    var end = min(offset + kChunkSize, bytes.length);
-
-    // If we're in the middle of a multi-byte character, back up to its start.
-    // Continuation bytes are 10xxxxxx (0x80–0xBF).
-    if (end < bytes.length) {
-      while (end > offset && (bytes[end] & 0xC0) == 0x80) {
-        end--;
-      }
+  var offset = 0;
+  while (offset < message.length) {
+    if (chunks.length == kMaxChunksPerMessage) {
+      throw ChunkLimitExceeded('Message exceeds $kMaxChunksPerMessage chunks');
     }
-
-    chunks.add(utf8.decode(bytes.sublist(offset, end)));
+    final end = _chunkEnd(message, offset);
+    chunks.add(message.substring(offset, end));
     offset = end;
   }
-
-  if (chunks.length > kMaxChunksPerMessage) {
-    throw ChunkLimitExceeded(
-      'Message would produce ${chunks.length} chunks '
-      '(max $kMaxChunksPerMessage)',
-    );
-  }
-
   return chunks;
+}
+
+int _chunkEnd(String message, int offset) {
+  final runes = RuneIterator.at(message, offset);
+  var remaining = kChunkSize;
+  while (runes.moveNext()) {
+    remaining -= switch (runes.current) {
+      < 0x20 => 6, // At most \uXXXX.
+      0x22 || 0x5c => 2, // Double quote or backslash.
+      < 0x80 => 1,
+      < 0x800 => 2,
+      < 0x10000 => 3,
+      _ => 4,
+    };
+    if (remaining < 0) return runes.rawIndex;
+  }
+  return message.length;
 }
 
 /// Reassemble chunk payloads in order.
@@ -205,12 +206,8 @@ Map<String, dynamic> buildChunkEnvelope({
 
 /// Determine whether [message] needs chunking.
 bool needsChunking(String message) {
-  // Quick check using String.length first — if it's under the limit it's
-  // definitely fine. For borderline cases we check actual byte length.
-  if (message.length <= kChunkSize ~/ 4) {
-    return false; // under ~3.5 KB chars → safe
-  }
-  return utf8.encode(message).length > kChunkSize;
+  if (message.length <= kChunkSize ~/ 6) return false;
+  return message.length > kChunkSize || _chunkEnd(message, 0) < message.length;
 }
 
 /// Internal bookkeeping for one in-flight message assembly.

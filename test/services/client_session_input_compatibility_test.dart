@@ -112,6 +112,14 @@ void main() {
     );
   }
 
+  test('terminal probe text is never injected into a PTY or GUI', () {
+    session.handleTerminalDataChannelMessage(
+      RTCDataChannelMessage('afk-rtt:123'),
+    );
+    expect(delegate.controls, isEmpty);
+    expect(delegate.terminalFrames, isEmpty);
+  });
+
   test('binary terminal frames are never routed to GUI input', () {
     final frame = Uint8List.fromList([1, 65, 13]);
     session.handleTerminalDataChannelMessage(

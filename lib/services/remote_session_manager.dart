@@ -16,6 +16,8 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'app_host_service.dart';
 import 'client_input_queue.dart';
 import 'client_session.dart';
+import 'clipboard_control.dart';
+import 'host_clipboard.dart';
 import 'crypto_service.dart';
 import 'cursor_service.dart';
 import 'device_storage.dart';
@@ -82,6 +84,8 @@ class RemoteSessionManager extends ChangeNotifier
 
   /// Per-client preview messages; the list itself is shared by all clients.
   final Map<String, PreviewControl> _previewControls = {};
+  final Map<ClientSession, ClipboardControl> _clipboards = {};
+  final ClipBoardAdapter? _clipboardBoard;
   late final PreviewProxy _previewProxy = PreviewProxy();
 
   /// Current setup generation for each device. The sequence remains global so
@@ -119,6 +123,7 @@ class RemoteSessionManager extends ChangeNotifier
     SignalingService? signalingService,
     NetworkMonitor? networkMonitor,
     ClientSessionFactory? clientSessionFactory,
+    ClipBoardAdapter? clipboardBoard,
     ScreenCapture? screenCapture,
     Future<bool> Function()? wakeDisplay,
     Future<bool> Function()? refreshVideoCapture,
@@ -128,6 +133,9 @@ class RemoteSessionManager extends ChangeNotifier
     Duration offerDelay = const Duration(milliseconds: 500),
     Duration setupTimeout = const Duration(seconds: 30),
   }) : _signalingService = signalingService ?? SignalingService(),
+       _clipboardBoard =
+           clipboardBoard ??
+           (HostClipboard.supported ? const HostClipboard() : null),
        _networkMonitor = networkMonitor ?? NetworkMonitorService.shared,
        _clientSessionFactory = clientSessionFactory ?? _createClientSession,
        _screenCapture = screenCapture ?? ScreenCaptureService(),
@@ -154,6 +162,7 @@ class RemoteSessionManager extends ChangeNotifier
   RemoteSessionManager.forTesting({
     required SignalingService signalingService,
     required ClientSessionFactory clientSessionFactory,
+    ClipBoardAdapter? clipboardBoard,
     required ScreenCapture screenCapture,
     NetworkMonitor? networkMonitor,
     Future<bool> Function()? wakeDisplay,
@@ -167,6 +176,7 @@ class RemoteSessionManager extends ChangeNotifier
          signalingService: signalingService,
          networkMonitor: networkMonitor,
          clientSessionFactory: clientSessionFactory,
+         clipboardBoard: clipboardBoard,
          screenCapture: screenCapture,
          wakeDisplay: wakeDisplay,
          refreshVideoCapture: refreshVideoCapture,
@@ -425,6 +435,9 @@ class RemoteSessionManager extends ChangeNotifier
       generation,
       clientIceServers: clientIceServers,
       tunnelEnabled: tunnelEnabled,
+      clipboardEnabled:
+          data[kFieldClipboard] is int &&
+          data[kFieldClipboard] == kClipboardVersion,
     );
   }
 
@@ -609,11 +622,17 @@ class RemoteSessionManager extends ChangeNotifier
   }
 
   @override
-  void onSessionChunkedChannelOpen(String deviceId) {
+  void onSessionChunkedChannelOpen(String deviceId, int generation) {
     if (_isShuttingDown) return;
     hlog('[$deviceId] Chunked data channel open', source: 'RemoteSession');
     final session = _sessions[deviceId];
-    if (session == null || !session.tunnelEnabled) return;
+    if (session == null ||
+        generation != session.generation ||
+        !_isCurrentSessionGeneration(deviceId, generation)) {
+      return;
+    }
+    _clipboards[session]?.announce();
+    if (!session.tunnelEnabled) return;
     _previewControls.remove(deviceId)?.dispose();
     final control = PreviewControl(
       deviceId: deviceId,
@@ -624,12 +643,27 @@ class RemoteSessionManager extends ChangeNotifier
   }
 
   @override
-  void onSessionTunnelStream(String deviceId, TunnelStream stream) {
-    if (_isShuttingDown || !_sessions.containsKey(deviceId)) {
+  void onSessionTunnelStream(
+    String deviceId,
+    int generation,
+    TunnelStream stream,
+  ) {
+    final session = _sessions[deviceId];
+    if (_isShuttingDown ||
+        session == null ||
+        session.generation != generation ||
+        !_isCurrentSessionGeneration(deviceId, generation) ||
+        !session.tunnelEnabled) {
       stream.reset();
       return;
     }
-    _previewProxy.handle(stream);
+    if (stream.openPayload.isEmpty) {
+      _previewProxy.handle(stream);
+    } else if (_clipboards[session] case final control?) {
+      control.accept(stream);
+    } else {
+      stream.reset();
+    }
   }
 
   /// Where a relative file link from terminal [sid] is resolved.
@@ -646,6 +680,9 @@ class RemoteSessionManager extends ChangeNotifier
     if (_isShuttingDown) return;
     final decoded = WireMessageCodec.tryDecode(message);
     if (decoded == null ||
+        decoded.typeStartsWith('clip_') ||
+        (decoded.type == kInputPasteCurrent &&
+            !_clipboards.containsKey(_sessions[deviceId])) ||
         decoded.type == kDataChannelPing ||
         decoded.type == kDataChannelPong) {
       return;
@@ -678,13 +715,26 @@ class RemoteSessionManager extends ChangeNotifier
           jsonEncode({
             kFieldType: kDataChannelPong,
             'timestamp': DateTime.now().millisecondsSinceEpoch / 1000.0,
-            kFieldData: {kFieldProbeId: probeId},
+            kFieldData: {
+              kFieldProbeId: probeId,
+              if (isDiagnosticProbe(probeId)) ...session.diagnosticReply,
+            },
           }),
         );
+        if (isDiagnosticProbe(probeId) && decoded.data['rates'] is Map) {
+          unawaited(session.sampleDiagnostics(decoded.data));
+        }
       }
       return;
     }
-    if (decoded.type == kDataChannelPong) return;
+    if (decoded.typeStartsWith('clip_')) {
+      _clipboards[session]?.handle(decoded.type, decoded.data);
+      return;
+    }
+    if (decoded.type == kDataChannelPong ||
+        decoded.type == kInputPasteCurrent) {
+      return;
+    }
     _handleMessage(deviceId, message);
   }
 
@@ -768,6 +818,7 @@ class RemoteSessionManager extends ChangeNotifier
     int generation, {
     List<Map<String, dynamic>> clientIceServers = const [],
     bool tunnelEnabled = false,
+    bool clipboardEnabled = false,
   }) async {
     try {
       await _performStartClientSession(
@@ -775,6 +826,7 @@ class RemoteSessionManager extends ChangeNotifier
         generation,
         clientIceServers: clientIceServers,
         tunnelEnabled: tunnelEnabled,
+        clipboardEnabled: clipboardEnabled,
       );
     } finally {
       // Failed or cancelled setup must not leave an otherwise-unused capture
@@ -790,6 +842,7 @@ class RemoteSessionManager extends ChangeNotifier
     int generation, {
     required List<Map<String, dynamic>> clientIceServers,
     required bool tunnelEnabled,
+    required bool clipboardEnabled,
   }) async {
     if (_isShuttingDown) return;
 
@@ -825,6 +878,25 @@ class RemoteSessionManager extends ChangeNotifier
 
     // Store session BEFORE initialize so onSessionChunkedChannelOpen can find it
     _sessions[deviceId] = session;
+    final board = _clipboardBoard;
+    if (clipboardEnabled && board != null) {
+      _clipboards[session] = ClipboardControl(
+        board: board,
+        pasteCurrent: HostClipboard.supported,
+        isCurrent: () =>
+            !_isShuttingDown &&
+            identical(_sessions[deviceId], session) &&
+            _isCurrentSessionGeneration(deviceId, generation),
+        tunnelOpen: () => session.tunnelOpen,
+        send: (type, data) => session.sendChunkedMessage(
+          jsonEncode({
+            kFieldType: type,
+            'timestamp': DateTime.now().millisecondsSinceEpoch / 1000.0,
+            kFieldData: data,
+          }),
+        ),
+      );
+    }
 
     final initialized = await session.initialize(
       capture.videoTrack,
@@ -879,6 +951,7 @@ class RemoteSessionManager extends ChangeNotifier
   }
 
   Future<void> _closeClientSession(ClientSession session) {
+    _clipboards.remove(session)?.dispose();
     _videoPaused.remove(session);
     final existing = _sessionClosures[session];
     if (existing != null) return existing;

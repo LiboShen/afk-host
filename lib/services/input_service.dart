@@ -95,6 +95,10 @@ class InputService {
         }
         return pasteText(text);
 
+      case kInputPasteCurrent:
+        if (data.isNotEmpty) return false;
+        return _backend.pasteCurrent();
+
       case kInputClipboardPaste:
         final text = data['text'] as String?;
         if (text == null || text.isEmpty) {

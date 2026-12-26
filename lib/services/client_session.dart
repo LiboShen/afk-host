@@ -40,7 +40,7 @@ abstract class ClientSessionDelegate {
   );
   void onSessionDataChannelOpen(String deviceId);
   void onSessionDataChannelMessage(String deviceId, String message);
-  void onSessionChunkedChannelOpen(String deviceId);
+  void onSessionChunkedChannelOpen(String deviceId, int generation);
 
   /// [generation] keeps replies scoped to the originating current session.
   void onSessionChunkedChannelMessage(
@@ -51,8 +51,12 @@ abstract class ClientSessionDelegate {
   void onSessionTerminalChannelOpen(String deviceId);
   void onSessionTerminalChannelMessage(String deviceId, Uint8List data);
 
-  /// A preview web view on the phone opened a connection through the tunnel.
-  void onSessionTunnelStream(String deviceId, TunnelStream stream);
+  /// Dispatch only on the originating connection, never a replacement peer.
+  void onSessionTunnelStream(
+    String deviceId,
+    int generation,
+    TunnelStream stream,
+  );
 }
 
 class ClientSession {
@@ -66,6 +70,13 @@ class ClientSession {
   ChunkedDataChannel? _chunkedDataChannel;
   RTCDataChannel? _terminalChannel;
   RTCDataChannel? _tunnelChannel;
+  final _channels = <RTCDataChannel>[];
+  final _clock = Stopwatch()..start();
+  ChannelMeter? _meter;
+  int? _lastSampleUs;
+  bool _sampling = false;
+  Map<String, ChannelRates> _rates = {};
+  String? _relayProtocol;
   TunnelMux? _tunnel;
   // Retained so video encoding can be paused/resumed per client at runtime.
   RTCRtpSender? _videoSender;
@@ -84,6 +95,8 @@ class ClientSession {
   /// clients route unknown channels to GUI input, so the channel is created
   /// only for clients that ask for it.
   final bool tunnelEnabled;
+  bool get tunnelOpen =>
+      _tunnelChannel?.state == RTCDataChannelState.RTCDataChannelOpen;
 
   ClientSession({
     required this.deviceId,
@@ -297,7 +310,7 @@ class ClientSession {
 
     _chunkedDataChannel!.onStateChange = (state) {
       if (state == RTCDataChannelState.RTCDataChannelOpen) {
-        delegate.onSessionChunkedChannelOpen(deviceId);
+        delegate.onSessionChunkedChannelOpen(deviceId, generation);
       }
     };
 
@@ -318,9 +331,19 @@ class ClientSession {
     _terminalChannel!.onMessage = handleTerminalDataChannelMessage;
 
     if (tunnelEnabled) await _initializeTunnel();
+    _channels.addAll([
+      _dataChannel!,
+      rtcChannel,
+      _terminalChannel!,
+      ?_tunnelChannel,
+    ]);
+    for (final channel in _channels) {
+      channel.onBufferedAmountChange = (amount, _) =>
+          _meter?.observe(channel.label, amount);
+    }
   }
 
-  /// Preview tunnel: binary frames carrying multiplexed byte streams.
+  /// Multiplexed preview and negotiated clipboard streams.
   Future<void> _initializeTunnel() async {
     final channel = await _peerConnection!.createDataChannel(
       kTunnelChannelLabel,
@@ -333,7 +356,8 @@ class ClientSession {
           channel.send(RTCDataChannelMessage.fromBinary(frame));
         }
       },
-      onStream: (stream) => delegate.onSessionTunnelStream(deviceId, stream),
+      onStream: (stream) =>
+          delegate.onSessionTunnelStream(deviceId, generation, stream),
     );
     _tunnel = mux;
     channel.onMessage = (message) {
@@ -349,13 +373,89 @@ class ClientSession {
   void handleTerminalDataChannelMessage(RTCDataChannelMessage message) {
     if (message.isBinary) {
       delegate.onSessionTerminalChannelMessage(deviceId, message.binary);
+    } else if (isDiagnosticProbe(message.text)) {
+      final channel = _terminalChannel;
+      if (channel?.state == RTCDataChannelState.RTCDataChannelOpen) {
+        unawaited(
+          channel!.send(message).catchError((Object e) {
+            hlog('Terminal echo failed: $e', source: 'Latency');
+          }),
+        );
+      }
     } else {
       // Released clients treat every non-`data` channel as GUI input, so the
       // later `terminal` channel replaces their `input` channel reference.
       // Keep their JSON on the normal validated control/input dispatch path.
       // TODO: Remove this text fallback and its compatibility tests once
-      // pre-terminal clients are no longer supported; terminal is binary-only.
+      // pre-terminal clients are no longer supported.
+      // New input commands don't belong to this legacy compatibility path.
+      if (WireMessageCodec.tryDecode(message.text)?.type ==
+          kInputPasteCurrent) {
+        return;
+      }
       delegate.onSessionDataChannelMessage(deviceId, message.text);
+    }
+  }
+
+  /// Include the previous sample so no native stats call delays either echo.
+  Map<String, dynamic> get diagnosticReply => {
+    'rates': encodeChannelRates(_rates),
+    'relayProtocol': ?_relayProtocol,
+  };
+
+  /// Driven by the phone's overlay, never by a permanent host timer.
+  Future<void> sampleDiagnostics(Map<String, dynamic> phone) async {
+    final pc = _peerConnection;
+    final now = _clock.elapsedMicroseconds;
+    final last = _lastSampleUs;
+    if (pc == null || _sampling || (last != null && now - last < 500000)) {
+      return;
+    }
+    _sampling = true;
+    _lastSampleUs = now;
+    if (last == null || now - last > 3000000) {
+      _meter = ChannelMeter();
+      _rates = {};
+    }
+    final meter = _meter!;
+    try {
+      for (final channel in _channels) {
+        unawaited(meter.poll(channel.label, channel.getBufferedAmount));
+      }
+      final reports = await pc.getStats();
+      if (pc != _peerConnection || _meter != meter) return;
+      final entries = reports.map(
+        (r) => (id: r.id, type: r.type, values: r.values),
+      );
+      final remote = phone['relayProtocol'];
+      final path = describeIcePath(
+        entries,
+        remoteRelayProtocol: remote is String ? remote : null,
+      );
+      _relayProtocol = path.localRelayProtocol;
+      _rates = meter.sample(entries, _clock.elapsedMicroseconds);
+      final timings = {
+        for (final key in [
+          'iceMs',
+          'term50',
+          'term95',
+          'data50',
+          'data95',
+          'echoMs',
+        ])
+          if (phone[key] is int) key: phone[key],
+      };
+      hlog(
+        'peer=$generation ${path.description} ICE=${path.rttMs?.round()}ms '
+        'phoneMs=$timings [txB/s,rxB/s,peakB] '
+        'phone=${encodeChannelRates(decodeChannelRates(phone['rates']))} '
+        'host=${encodeChannelRates(_rates)}',
+        source: 'Latency',
+      );
+    } catch (e) {
+      hlog('Sampling failed: $e', source: 'Latency');
+    } finally {
+      _sampling = false;
     }
   }
 
@@ -592,6 +692,11 @@ class ClientSession {
 
     _messageQueue.clear();
     _isDraining = false;
+    _meter = null;
+    for (final channel in _channels) {
+      channel.onBufferedAmountChange = null;
+    }
+    _channels.clear();
 
     await _dataChannel?.close();
     _dataChannel = null;

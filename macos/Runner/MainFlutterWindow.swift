@@ -56,6 +56,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         InstallScreenCapturerSwizzle()
 
         // Register custom plugins
+        ClipboardChannel.register(messenger: flutterViewController.engine.binaryMessenger)
         InputInjection.register(with: flutterViewController.registrar(forPlugin: "InputInjection"))
         WindowManager.register(with: flutterViewController.registrar(forPlugin: "WindowManager"))
         CursorMonitor.register(with: flutterViewController.registrar(forPlugin: "CursorMonitor"))

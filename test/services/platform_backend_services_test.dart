@@ -62,6 +62,9 @@ class _FakeInputBackend implements InputBackend {
 
   @override
   Future<bool> pasteText(String text) => _record('paste:$text');
+
+  @override
+  Future<bool> pasteCurrent() => _record('pasteCurrent');
 }
 
 class _FakeWindowBackend implements WindowBackend {
@@ -137,6 +140,26 @@ class _FakePermissionsBackend implements PermissionsBackend {
 }
 
 void main() {
+  test(
+    'paste_current posts only a shortcut and rejects unexpected content',
+    () async {
+      final backend = _FakeInputBackend();
+      final service = InputService(backend: backend);
+      expect(
+        await service.processInputEvent(type: 'paste_current', data: {}),
+        isTrue,
+      );
+      expect(
+        await service.processInputEvent(
+          type: 'paste_current',
+          data: {'text': 'rejected'},
+        ),
+        isFalse,
+      );
+      expect(backend.calls, ['pasteCurrent']);
+    },
+  );
+
   test('InputService routes parsed messages to its injected backend', () async {
     final backend = _FakeInputBackend();
     final service = InputService(backend: backend);

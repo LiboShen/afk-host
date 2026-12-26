@@ -76,6 +76,9 @@ const String kInputVoice = 'voice_input';
 /// Input: clipboard paste.
 const String kInputClipboardPaste = 'clipboard_paste';
 
+/// Input: paste the host's current clipboard without replacing it.
+const String kInputPasteCurrent = 'paste_current';
+
 /// Input: legacy touch event.
 const String kInputTouch = 'input_touch';
 

@@ -29,6 +29,9 @@
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
 		4492EB1053F2D28EE6FABA39 /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 49F8F05B7EAB87967FDEBB99 /* Pods_RunnerTests.framework */; };
 		A1B2C3D4E5F60001ABCD1234 /* InputInjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60002ABCD1234 /* InputInjection.swift */; };
+		AFCC00010000000000000002 /* ClipboardItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFCC00010000000000000001 /* ClipboardItem.swift */; };
+		AFCC00010000000000000004 /* ClipboardChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFCC00010000000000000003 /* ClipboardChannel.swift */; };
+		AFCC00010000000000000006 /* HostPasteboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFCC00010000000000000005 /* HostPasteboard.swift */; };
 		A1B2C3D4E5F60003ABCD1234 /* WindowManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60004ABCD1234 /* WindowManager.swift */; };
 		A1B2C3D4E5F60005ABCD1234 /* CursorMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60006ABCD1234 /* CursorMonitor.swift */; };
 		A1B2C3D4E5F60021ABCD1234 /* TerminalWindowGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60022ABCD1234 /* TerminalWindowGeometry.swift */; };
@@ -87,6 +90,9 @@
 		33CC10F72044A3C60003C045 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Runner/Info.plist; sourceTree = "<group>"; };
 		33CC11122044BFA00003C045 /* MainFlutterWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainFlutterWindow.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60002ABCD1234 /* InputInjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputInjection.swift; sourceTree = "<group>"; };
+		AFCC00010000000000000001 /* ClipboardItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardItem.swift; sourceTree = "<group>"; };
+		AFCC00010000000000000003 /* ClipboardChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardChannel.swift; sourceTree = "<group>"; };
+		AFCC00010000000000000005 /* HostPasteboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostPasteboard.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60004ABCD1234 /* WindowManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowManager.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60006ABCD1234 /* CursorMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CursorMonitor.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60022ABCD1234 /* TerminalWindowGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWindowGeometry.swift; sourceTree = "<group>"; };
@@ -223,6 +229,9 @@
 			children = (
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				A1B2C3D4E5F60002ABCD1234 /* InputInjection.swift */,
+				AFCC00010000000000000001 /* ClipboardItem.swift */,
+				AFCC00010000000000000003 /* ClipboardChannel.swift */,
+				AFCC00010000000000000005 /* HostPasteboard.swift */,
 				A1B2C3D4E5F60004ABCD1234 /* WindowManager.swift */,
 				A1B2C3D4E5F60006ABCD1234 /* CursorMonitor.swift */,
 				A1B2C3D4E5F60022ABCD1234 /* TerminalWindowGeometry.swift */,
@@ -494,6 +503,9 @@
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				A1B2C3D4E5F60001ABCD1234 /* InputInjection.swift in Sources */,
+				AFCC00010000000000000002 /* ClipboardItem.swift in Sources */,
+				AFCC00010000000000000004 /* ClipboardChannel.swift in Sources */,
+				AFCC00010000000000000006 /* HostPasteboard.swift in Sources */,
 				A1B2C3D4E5F60003ABCD1234 /* WindowManager.swift in Sources */,
 				A1B2C3D4E5F60005ABCD1234 /* CursorMonitor.swift in Sources */,
 				A1B2C3D4E5F60021ABCD1234 /* TerminalWindowGeometry.swift in Sources */,

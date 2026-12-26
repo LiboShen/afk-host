@@ -42,6 +42,9 @@ abstract interface class InputBackend {
 
   Future<bool> pasteText(String text);
 
+  /// Post the platform shortcut without reading or replacing the clipboard.
+  Future<bool> pasteCurrent();
+
   /// Select the input implementation once for the current desktop session.
   factory InputBackend.forCurrentPlatform() {
     if (Platform.isLinux && !isX11Session()) {
@@ -117,6 +120,10 @@ class MethodChannelInputBackend implements InputBackend {
 
   @override
   Future<bool> pasteText(String text) => _invoke('pasteText', {'text': text});
+
+  @override
+  Future<bool> pasteCurrent() async =>
+      Platform.isMacOS && await _invoke('pasteCurrent');
 }
 
 /// Input backend for Wayland's xdg-desktop-portal session.
@@ -170,6 +177,9 @@ class WaylandInputBackend implements InputBackend {
 
   @override
   Future<bool> pasteText(String text) => _handler.pasteText(text);
+
+  @override
+  Future<bool> pasteCurrent() async => false;
 }
 
 /// Input backend used on unsupported host platforms.
@@ -221,4 +231,7 @@ class UnsupportedInputBackend implements InputBackend {
 
   @override
   Future<bool> pasteText(String text) => _unsupported();
+
+  @override
+  Future<bool> pasteCurrent() => _unsupported();
 }
